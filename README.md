@@ -1,141 +1,144 @@
-# migration
+# RustFS Migration
 
-**English** | [简体中文](README_ZH.md) | [Deutsch](README_DE.md) | [Español](README_ES.md) | [Français](README_FR.md) | [日本語](README_JA.md) | [한국어](README_KO.md) | [Português](README_PT.md) | [Русский](README_RU.md)
+**English** | [Français](README_FR.md) | [Italiano](README_IT.md) | [Deutsch](README_DE.md) | [Español](README_ES.md) | [简体中文](README_ZH.md) | [日本語](README_JA.md) | [한국어](README_KO.md)
 
-`migration` copies current objects from one S3-compatible cluster to another. In the configuration, `old` is the source and `new` is the destination. The tool tracks progress in local SQLite files and retries at the object level.
+`migration` is a safe, one-way migration CLI for S3-compatible object storage clusters (such as RustFS and MinIO). It copies current objects from a source cluster (`old`) to a destination cluster (`new`) using path-style addressing, local SQLite checkpoints, and full-body verification.
 
-**Freeze source writes and deletes externally before scanning and keep them frozen through final verification and cutover.** This includes lifecycle deletion. Pause business deletion of inventory keys on the target as well, or coordinate it through reliable tombstones. The tool cannot provide an atomic delete transaction across clusters. `--source-frozen` is an operator assertion; it does not freeze S3.
+Built around four strict safety guarantees:
 
-The destination must honor atomic `If-None-Match: *` on both `PutObject` and `CompleteMultipartUpload`. Verify that the actual server version supports these conditions. The tool does not call DeleteObject or CopyObject. Existing target objects are marked done only when their full content SHA-256 and preserved metadata match; otherwise they remain conflicts. This safety guarantee depends on the destination implementing conditional writes correctly.
+- **Never overwrites**: Every commit to the destination sends an atomic `If-None-Match: *` header on both `PutObject` and `CompleteMultipartUpload`. If a key already exists on the destination, both object bodies and preserved metadata are compared via SHA-256—matching objects are marked `done`, while divergent objects are logged to `conflict.log` and left untouched.
+- **Never deletes**: The tool never invokes `DeleteObject` or `CopyObject`. Failed multipart uploads only abort their own in-flight upload session (`AbortMultipartUpload`).
+- **Resumable across interruptions**: Inventory and per-object states persist in a local SQLite database (WAL mode with an exclusive writer lock). Press `Ctrl+C` to stop gracefully and resume later without re-uploading completed objects.
+- **Full-body SHA-256 verification**: Newly written objects are read back from the destination and checked byte-for-byte against the source SHA-256 digest and preserved metadata, rather than trusting cross-cluster ETags.
+
+> [!IMPORTANT]
+> **Freeze source writes and deletes externally before scanning, and keep them frozen through final `diff` verification and cutover**—including application deletes and bucket lifecycle expiration. Pause or tombstone-coordinate business deletes of inventory keys on the destination as well. `--source-frozen` (or `source_frozen: true`) is an operator confirmation, not a remote lock on S3. Ensure your destination server version genuinely honors atomic `If-None-Match: *` before running in production.
 
 ## Documentation
 
-[Command reference](docs/USAGE.md) · [Operator handbook (Chinese)](docs/使用手册.md) · [Design](docs/DESIGN.md) · [Historical audit](docs/AUDIT-2026-10-29.md) · [Fix validation](docs/FIXES-2026-10-29.md)
+- **[User Manual (English)](docs/MANUAL.md)** — Complete production handbook covering IAM policies, installation, tuning, throttling, state lifecycle, and troubleshooting.
+- [Architecture & Design](docs/DESIGN.md) · [Historical Audit (2026-10-29)](docs/AUDIT-2026-10-29.md) · [Fix Validation](docs/FIXES-2026-10-29.md) · [Retest Log](docs/RETEST-2026-10-29.md)
 
-The translated READMEs are historical and may contain outdated details; follow this README and the command reference for the current safety contract.
+## Installation
 
-## Quick start
+Download prebuilt packages from [GitHub Releases](https://github.com/rustfs/migration/releases) or [CI/CD Artifacts](https://github.com/rustfs/migration/actions/workflows/ci-cd.yml) and verify their `.sha256` checksums before installing:
 
-Build with Go 1.26 or later; `go.mod` selects the patched `go1.26.10` toolchain. SQLite uses a pure Go implementation and does not require CGO.
+- **Debian / Ubuntu (`.deb`)**: `rustfs-migration_0.2.0_amd64.deb` / `rustfs-migration_0.2.0_arm64.deb`
+  ```bash
+  sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
+  sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+  ```
+- **RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)**: `rustfs-migration-0.2.0-1.x86_64.rpm` / `rustfs-migration-0.2.0-1.aarch64.rpm`
+  ```bash
+  sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
+  sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+  ```
+- **Linux standalone binary / `.tar.gz`**: `migration-linux-amd64(.tar.gz)` / `migration-linux-arm64(.tar.gz)`
+- **Windows (`amd64`)**: `migration-windows-amd64.zip` / `migration-windows-amd64.exe`
+- **Build from source** (Go 1.26+, pure-Go SQLite, no CGO required):
+  ```bash
+  git clone https://github.com/rustfs/migration.git
+  cd migration
+  CGO_ENABLED=0 go build -trimpath -o bin/migration .
+  ```
 
-```sh
-git clone https://github.com/rustfs/migration.git
-cd migration
-CGO_ENABLED=0 go build -o bin/migration .
-# or: make build
-cp config.example.yaml config.yaml
+`.deb` and `.rpm` packages install `/usr/bin/migration` and a sample config at `/etc/rustfs-migration/config.example.yaml`.
+
+## Quick Start
+
+```bash
+# 1. Create an isolated working directory and secure your config file
+mkdir -p ./jobs/cutover-01/spool
+cp config.example.yaml ./jobs/cutover-01/config.yaml
+chmod 600 ./jobs/cutover-01/config.yaml
+# Edit ./jobs/cutover-01/config.yaml with your source/destination endpoints, keys, and state paths
+
+# 2. Verify source connectivity (read-only)
+migration list -c ./jobs/cutover-01/config.yaml
+
+# 3. After freezing source writes & deletes externally, scan and copy objects
+migration run -c ./jobs/cutover-01/config.yaml --source-frozen --workers 16 --rate-limit 30M
+
+# 4. Inspect local SQLite progress counters (offline, no S3 calls)
+migration status -c ./jobs/cutover-01/config.yaml
+
+# 5. Verify full-body SHA-256 and metadata while both clusters remain quiescent
+migration diff -c ./jobs/cutover-01/config.yaml --workers 32
 ```
 
-Edit the endpoints, credentials and independent state directory in `config.yaml`. Freeze source writes and deletes externally and coordinate target deletes before proceeding.
+Do not decommission the source cluster based solely on `migration run` exiting `0`. Confirm `FAILED=0` and `PENDING=0` in `status`, review any `CONFLICT` or `SKIPPED` objects, and require a clean `migration diff` before cutover.
 
-```sh
-./bin/migration list   -c config.yaml
-./bin/migration run    -c config.yaml --source-frozen --workers 16 --rate-limit 20M
-./bin/migration status -c config.yaml
-./bin/migration diff   -c config.yaml
-```
-
-Review failures, conflicts and skipped objects, run `diff` while both sides are stable, and follow your application's cutover plan. A successful `run` alone does not certify that every object was migrated.
-
-Leave `bucket` empty to select every source bucket; set it or use `--bucket photos` to select one. Explicit `--bucket ""` selects all buckets even when YAML or `BUCKET` specifies one.
-
-## Install
-
-Choose the archive or Linux system package (`.deb` / `.rpm`) for your platform under **Artifacts** in a successful [CI/CD run](https://github.com/rustfs/migration/actions/workflows/ci-cd.yml) or from [GitHub Releases](https://github.com/rustfs/migration/releases). Verify the download against its SHA-256 digest before extracting or installing it. Linux releases include standalone binaries (`migration-linux-amd64`, `migration-linux-arm64`), `.tar.gz` archives, Debian `.deb` packages (`amd64` / `arm64`) and RPM packages (`x86_64` / `aarch64`); Windows uses `.zip` / `.exe` (`amd64`).
-
-Protect configuration credentials and state files. The process logs endpoints and object keys; endpoint URLs cannot contain credentials, query strings or fragments. Use HTTPS across untrusted networks.
-
-## Configuration
+## Configuration Overview
 
 ```yaml
-old:                              # source, read-only
-  endpoint: https://old.example.com
-  access_key: OLD_AK
-  secret_key: OLD_SK
-  region: us-east-1
-new:                              # target, read and write
-  endpoint: https://new.example.com
-  access_key: NEW_AK
-  secret_key: NEW_SK
-  region: us-east-1
-bucket: photos                    # empty selects every source bucket
-source_frozen: false              # set true only after freezing externally
-# Use an independent directory per migration job.
-db_path: ./state/job-1/migration.db
-conflict_log: ./state/job-1/conflict.log
-spool_dir: ./state/job-1/spool
-spool_max_bytes: 1073741824       # 1 GiB per migration task
-workers: 16
-multipart_threshold: 52428800     # 50 MiB
-multipart_part_size: 16777216     # 16 MiB
-multipart_concurrency: 4
-rate_limit: 0                     # unlimited source reads
+old:                                    # Source cluster (read-only)
+  endpoint: "https://old.example.com"
+  access_key: "OLD_AK"
+  secret_key: "OLD_SK"
+  region: "us-east-1"
+  session_token: ""                     # Optional STS temporary token
+
+new:                                    # Destination cluster (read/write, needs s3:CreateBucket if missing)
+  endpoint: "https://new.example.com"
+  access_key: "NEW_AK"
+  secret_key: "NEW_SK"
+  region: "us-east-1"
+  session_token: ""
+
+bucket: ""                              # Empty = all source buckets; set a name for single-bucket mode
+source_frozen: false                    # Set true only after freezing writes/deletes externally
+db_path: "./jobs/cutover-01/migration.db"
+conflict_log: "./jobs/cutover-01/conflict.log"
+spool_dir: "./jobs/cutover-01/spool"    # Defaults to db_path directory
+spool_max_bytes: 1073741824             # 1 GiB concurrent temp-file budget
+
+workers: 16                             # Concurrent objects (1..1024; 0/omitted = 16)
+multipart_threshold: 52428800           # 50 MiB
+multipart_part_size: 16777216           # 16 MiB (allowed: 5 MiB..5 GiB)
+multipart_concurrency: 4                # Parallel parts per large object (1..64; product <= 4096)
+rate_limit: 0                           # Aggregate source-read cap (e.g. 20M or 20MiB; 0 = unlimited)
 ```
 
-Unknown YAML fields are rejected. Configuration precedence is CLI > environment > YAML > defaults. `source_frozen` can also be set with `SOURCE_FROZEN=true` or `--source-frozen`. Both endpoints support `session_token` for temporary credentials, with `OLD_SESSION_TOKEN` and `NEW_SESSION_TOKEN` environment overrides.
+- **Strict parsing**: Unknown YAML keys and multi-document YAML files fail fast at startup. Endpoint URLs must be plain `http://` or `https://` URLs without embedded credentials, query strings, or `#` fragments.
+- **Precedence**: `CLI flags > Environment variables > YAML > Built-in defaults`.
+- **Environment variables**: `OLD_ENDPOINT`, `OLD_AK`, `OLD_SK`, `OLD_REGION`, `OLD_SESSION_TOKEN`, `NEW_ENDPOINT`, `NEW_AK`, `NEW_SK`, `NEW_REGION`, `NEW_SESSION_TOKEN`, `REGION`, `BUCKET`, `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR`, `WORKERS`, `MULTIPART_CONCURRENCY`, `RATE_LIMIT`, `SOURCE_FROZEN`.
 
-Other environment overrides are `OLD_ENDPOINT`, `OLD_AK`, `OLD_SK`, `OLD_REGION`, `NEW_ENDPOINT`, `NEW_AK`, `NEW_SK`, `NEW_REGION`, `REGION`, `BUCKET`, `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR`, `WORKERS`, `MULTIPART_CONCURRENCY` and `RATE_LIMIT`. The destination account needs `s3:CreateBucket` if the tool must create a bucket. `list` and `scan` require the source endpoint; `run`, `migrate` and `diff` require both endpoints.
+See the [User Manual](docs/MANUAL.md) for detailed `0`-value rules, unit conversions (`20M` decimal vs `20MiB` binary), and disk/bandwidth sizing.
 
-## Commands and exit status
+## Commands
 
-| Command | Behavior | Writes to target |
-| --- | --- | --- |
-| `list` | List source buckets | No |
-| `scan` | Scan the complete source inventory into SQLite | No |
-| `run` | Scan, then migrate | Conditionally creates objects and required buckets |
-| `migrate` | Retry pending/failed objects from a completed scan | Conditionally creates objects and required buckets |
-| `status` | Read local state without creating a missing database | No |
-| `diff` | Verify buckets, size, preserved metadata and full-body SHA-256 | No |
-| `diff --extra` | Also report target-only keys | No |
+| Command | Description | Writes to Target |
+| :--- | :--- | :--- |
+| `migration list` | List all source buckets and creation timestamps (UTC) | No |
+| `migration scan` | Single-threaded `ListObjectsV2` inventory into local SQLite | No |
+| `migration run` | **Recommended**: scan then copy pending/failed objects | Yes (conditional, never overwrites) |
+| `migration migrate` | Copy pending/failed objects from an existing completed scan | Yes (conditional, never overwrites) |
+| `migration status` | Print per-bucket counters from local SQLite (safe while running) | No |
+| `migration diff` | Verify buckets, sizes, preserved metadata, and full-body SHA-256 | No (reads both bodies; unthrottled) |
 
-`run` and `migrate` reject execution without the source-freeze assertion. Transfer failures, cancellation, persistence failures, incomplete scans and state-read errors return nonzero. `diff` returns nonzero for missing, mismatched or unverifiable objects. With `--extra`, target-only keys are reported but do not independently cause failure.
-
-A conflict preserves an existing target object; skipped means the source returned a definite `NoSuchKey`. Both require review, even when `run` exits 0. For an automated gate, `run --strict` and `migrate --strict` return nonzero if the state contains pending, failed, conflict or skipped objects, including results from prior runs. `diff --strict` also reports and fails on target-only keys. Strict mode does not replace a freeze window and final content verification.
-
-`diff --issues-jsonl /path/to/new-file.jsonl` streams every issue as JSON Lines with `bucket`, `key`, `kind` and `detail`. Existing files are not overwritten. Add `--extra` or `--strict` to include target-only keys. On interruption or error the file may be incomplete; check the command result before using it for acceptance.
-
-## Integrity and recovery
-
-- The inventory records source size, ETag and modification time. Reads use If-Match and an available VersionId to pin the representation. ETags are conditional-read tokens, not assumed to be MD5 checksums.
-- Small objects spool to disk; large objects use bounded range reads with Content-Range, ETag and exact-length checks. Each part also spools to disk.
-- New objects are read back from the target and checked against SHA-256. Existing same-size objects are fully read on both sides; equal size or a multipart ETag alone does not establish equality. Preserved headers and user metadata are also compared.
-- A normal single-object copy reads the source once and the target once. Multipart copies read the source approximately twice and the target once to verify the assembled object. Source digest reads are included in the rate limit.
-- SQLite state binds the source and target endpoints and bucket. Do not reuse a database with different endpoints or repoint an endpoint to a different cluster or account. A scan generation records completion; an interrupted rescan invalidates that certificate.
-- Legacy unbound state with processed rows is rejected. Use a new state directory and rescan after upgrading; existing target objects will be fully verified without deleting them.
-- A single-writer lock prevents simultaneous processes using the same state database; read-only `status` can run concurrently. Keep the `.db`, `-wal`, `-shm` and `.lock` files intact during a job. In all-bucket mode `job-a.db` derives names such as `job-a-photos.db`.
-- A changed source identity re-enters validation; the tool does not overwrite an existing target and is not a continuous synchronization system.
-
-Recovery retries whole objects, not individual parts. A forced termination can leave unfinished multipart uploads on the server; configure a lifecycle rule to clean them up. Do not treat an old verification as valid after allowing data to change.
-
-## Concurrency, rate and disk limits
-
-`workers` defaults to 16 and controls concurrent objects; `multipart_concurrency` defaults to 4 and controls concurrent parts per object. Their limits are 1024 and 64 respectively, with a product limit of 4096. Do not use these maxima as production defaults. Scan is single-threaded.
-
-`rate_limit` caps aggregate source-body reads for `run` and `migrate`, including the multipart digest pass. It does not limit target uploads or readback, or `diff`. `20M` / `20MB` means 20,000,000 B/s; `20MiB` means 20 × 1024 × 1024 B/s; `0` means unlimited. `diff` reads both full bodies for equal-sized objects, so plan for the bandwidth and read load.
-
-Parts range from 5 MiB to 5 GiB. The tool may increase part size to stay within 10,000 parts and rejects objects that exceed the multipart limits. `spool_max_bytes` defaults to 1 GiB and limits concurrent temporary-file reservations within one migration, including one extra byte per file for length checks. A single object or part larger than the budget fails: increase the budget or reduce the part size or threshold.
-
-The budget does not include files left by crashes, other processes or other directory contents, and does not guarantee free disk space. Use a dedicated spool directory and monitor disk capacity. After confirming no job is active, manually remove stale temporary files. The client uses HTTP/1 with a 30-second response-header timeout and a 90-second timeout for an individual blocked body read or connection write; rate-limit waits between reads do not trigger that timeout.
+Key flags:
+- `--strict` on `run` / `migrate`: fail if any object remains `pending`, `failed`, `conflict`, or `skipped` (including prior runs).
+- `--extra` on `diff`: also report keys that exist only on the destination (informational; does not fail alone).
+- `--strict` on `diff`: also fail when destination-only buckets or keys exist.
+- `--issues-jsonl <new-path>` on `diff`: stream every difference (`bucket`, `key`, `kind`, `detail`) to a new JSON Lines file without overwriting existing files.
 
 ## Scope
 
-The tool migrates current object contents, common content headers and user metadata. It does not copy version history, delete markers, bucket policies, lifecycle rules, object tags, ACLs, storage class, Object Lock, retention/legal hold or source SSE configuration. The target's default encryption policy still applies. Workloads that depend on these features need a separate migration plan.
-
-A destination that does not support conditional writes, cannot provide stable object identities or cannot serve readback is not suitable for reliable migration with this tool. Do not bypass verification with size-only comparison.
+- **Migrated**: Current object content, `Content-Type` (normalized to `application/octet-stream` when absent), `Cache-Control`, `Content-Disposition`, `Content-Encoding`, `Content-Language`, `Expires`, and `x-amz-meta-*` user metadata.
+- **Not migrated**: Version history, delete markers, object tags, ACLs, storage class, source SSE parameters, Object Lock / retention / legal hold, bucket policies, CORS, and lifecycle rules.
 
 ## Testing
 
-```sh
+```bash
 go test ./...
 go test -race ./...
 go vet ./...
-# Optional: start two temporary loopback instances with the specified RustFS binary.
-python3 scripts/audit-local-rustfs.py \
-  --rustfs-binary /absolute/path/rustfs --expect-version 1.0.4
-```
 
-The launcher checks that the specified executable reports the expected version, records its path, version and SHA-256, and stops the temporary instances and removes their data afterward. It does not choose another executable from PATH. The default evidence directory is `audit-results/rustfs-1.0.4/`; `--output-dir` selects another location. Real-service results apply only to the version actually tested; validate the server versions intended for deployment.
+# Optional real-service verification against two isolated local RustFS instances:
+python3 scripts/audit-local-rustfs.py \
+  --rustfs-binary /absolute/path/to/rustfs --expect-version 1.0.4
+```
 
 ## License
 
-Licensed under the [Apache License 2.0](LICENSE).
+Licensed under the [Apache License 2.0](LICENSE). Copyright 2024–2026 RustFS, Inc.
