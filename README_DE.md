@@ -23,15 +23,15 @@ Das Werkzeug basiert auf vier strikten Sicherheitsgarantien:
 
 Laden Sie vorkompilierte Pakete von [GitHub Releases](https://github.com/rustfs/migration/releases) oder aus den [CI/CD-Artefakten](https://github.com/rustfs/migration/actions/workflows/ci-cd.yml) herunter und prüfen Sie vor der Installation die zugehörigen `.sha256`-Prüfsummen:
 
-- **Debian / Ubuntu (`.deb`)**: `rustfs-migration_0.2.0_amd64.deb` / `rustfs-migration_0.2.0_arm64.deb`
+- **Debian / Ubuntu (`.deb`)**: `rustfs-migration_0.3.0_amd64.deb` / `rustfs-migration_0.3.0_arm64.deb`
   ```bash
-  sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-  sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+  sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+  sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
   ```
-- **RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)**: `rustfs-migration-0.2.0-1.x86_64.rpm` / `rustfs-migration-0.2.0-1.aarch64.rpm`
+- **RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)**: `rustfs-migration-0.3.0-1.x86_64.rpm` / `rustfs-migration-0.3.0-1.aarch64.rpm`
   ```bash
-  sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-  sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+  sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+  sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
   ```
 - **Linux-Einzelbinary / `.tar.gz`**: `migration-linux-amd64(.tar.gz)` / `migration-linux-arm64(.tar.gz)`
 - **Windows (`amd64`)**: `migration-windows-amd64.zip` / `migration-windows-amd64.exe`
@@ -97,11 +97,14 @@ multipart_threshold: 52428800           # 50 MiB
 multipart_part_size: 16777216           # 16 MiB (zulässig: 5 MiB..5 GiB)
 multipart_concurrency: 4                # Parallele Parts pro großem Objekt (1..64; Produkt <= 4096)
 rate_limit: 0                           # Gesamt-Leselimit für die Quelle (z. B. 20M oder 20MiB; 0 = unbegrenzt)
+list_max_keys: 100                      # ListObjectsV2-Seitengröße (1..1000; 0 oder weggelassen = 100)
+response_header_timeout: "60s"          # HTTP-Response-Header-Timeout (0 oder weggelassen = 60s, max. 1h)
+max_attempts: 5                         # Maximale S3-Versuche pro Anfrage (1..100; 0 oder weggelassen = 5)
 ```
 
 - **Strikte Validierung**: Unbekannte YAML-Schlüssel und YAML-Dateien mit mehreren Dokumenten führen bereits beim Start zum Abbruch. Endpunkt-URLs müssen reine `http://`- oder `https://`-Adressen ohne eingebettete Zugangsdaten, Query-Strings oder `#`-Fragmente sein.
 - **Rangfolge**: `CLI-Flags > Umgebungsvariablen > YAML > Integrierte Standardwerte`.
-- **Umgebungsvariablen**: `OLD_ENDPOINT`, `OLD_AK`, `OLD_SK`, `OLD_REGION`, `OLD_SESSION_TOKEN`, `NEW_ENDPOINT`, `NEW_AK`, `NEW_SK`, `NEW_REGION`, `NEW_SESSION_TOKEN`, `REGION`, `BUCKET`, `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR`, `WORKERS`, `MULTIPART_CONCURRENCY`, `RATE_LIMIT`, `SOURCE_FROZEN`.
+- **Umgebungsvariablen**: `OLD_ENDPOINT`, `OLD_AK`, `OLD_SK`, `OLD_REGION`, `OLD_SESSION_TOKEN`, `NEW_ENDPOINT`, `NEW_AK`, `NEW_SK`, `NEW_REGION`, `NEW_SESSION_TOKEN`, `REGION`, `BUCKET`, `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR`, `WORKERS`, `MULTIPART_CONCURRENCY`, `RATE_LIMIT`, `LIST_MAX_KEYS`, `RESPONSE_HEADER_TIMEOUT`, `MAX_ATTEMPTS` (oder `AWS_MAX_ATTEMPTS`), `SOURCE_FROZEN`, `AWS_CA_BUNDLE`.
 
 Ausführliche Informationen zur Bedeutung von `0`-Werten, zur Einheitenumrechnung (`20M` dezimal vs. `20MiB` binär) sowie zur Platten- und Bandbreitenplanung finden Sie im [Benutzerhandbuch](docs/MANUAL_DE.md).
 

@@ -36,6 +36,7 @@ func TestRootHelpBilingual(t *testing.T) {
 		"LIST_MAX_KEYS",
 		"RESPONSE_HEADER_TIMEOUT",
 		"MAX_ATTEMPTS",
+		"AWS_CA_BUNDLE",
 		"RATE_LIMIT",
 		"20M",
 		"20MiB",

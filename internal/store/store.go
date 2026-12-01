@@ -219,6 +219,9 @@ func OpenExisting(path string) (*Store, error) {
 	if _, err := os.Stat(path); err != nil {
 		return nil, fmt.Errorf("open existing %s: %w", path, err)
 	}
+	if canonical, err := filepath.EvalSymlinks(path); err == nil {
+		path = canonical
+	}
 	db, err := sql.Open("sqlite", SQLiteURI(path, "ro", "busy_timeout(5000)"))
 	if err != nil {
 		return nil, err

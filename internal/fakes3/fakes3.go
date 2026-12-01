@@ -398,7 +398,9 @@ func (s *Server) listObjects(w http.ResponseWriter, r *http.Request, bucket stri
 	pageKeys := keys[startIdx:]
 	isTruncated := false
 	nextToken := ""
-	if len(pageKeys) > maxKeys {
+	if maxKeys == 0 {
+		pageKeys = nil
+	} else if len(pageKeys) > maxKeys {
 		isTruncated = true
 		pageKeys = pageKeys[:maxKeys]
 		if len(pageKeys) > 0 {
@@ -420,7 +422,7 @@ func (s *Server) listObjects(w http.ResponseWriter, r *http.Request, bucket stri
 		obj := bkt[key]
 		encodedKey := key
 		if q.Get("encoding-type") == "url" {
-			encodedKey = url.PathEscape(key)
+			encodedKey = strings.ReplaceAll(url.PathEscape(key), "+", "%2B")
 		}
 		b.WriteString(`<Contents><Key>` + xmlEscape(encodedKey) + `</Key>`)
 		b.WriteString(`<LastModified>` + obj.lm.UTC().Format(time.RFC3339) + `</LastModified>`)

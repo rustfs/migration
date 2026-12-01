@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"sync"
@@ -553,5 +554,33 @@ func TestLostCommitResponseReconcilesRetryPrecondition(t *testing.T) {
 				t.Fatal("reconciliation changed committed target bytes")
 			}
 		})
+	}
+}
+
+func TestSpoolLocalDiskErrorIsNotMisattributedToSource(t *testing.T) {
+	source := auditServer(t, map[string][]byte{"key": []byte("payload")})
+	target := auditServer(t, nil)
+	m, st := auditMigration(t, source.URL, target.URL)
+
+	// Point SpoolDir at a regular file so os.CreateTemp fails locally.
+	blockedSpool := filepath.Join(t.TempDir(), "not-a-directory")
+	if err := os.WriteFile(blockedSpool, []byte("file"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	m.Cfg.SpoolDir = blockedSpool
+
+	if err := m.Run(context.Background()); err == nil {
+		t.Fatal("expected spool failure")
+	}
+	status, lastErr, _, _ := objectRow(t, m.Cfg.DBPath, "key")
+	counts, err := st.Counts()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if status != store.StatusFailed || counts.Skipped != 0 || counts.Failed != 1 {
+		t.Fatalf("unexpected state: status=%s counts=%+v", status, counts)
+	}
+	if strings.HasPrefix(lastErr, "source:") || !strings.Contains(lastErr, "spool temp file") {
+		t.Fatalf("local spool error misattributed to source: %q", lastErr)
 	}
 }

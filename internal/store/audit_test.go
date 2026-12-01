@@ -243,3 +243,29 @@ func TestAuditPendingAndFailedSurviveReopen(t *testing.T) {
 		t.Fatalf("reopened work differs from committed work: %+v", batch)
 	}
 }
+
+func TestHasNoUncheckpointedWALResolvesSymlinkTarget(t *testing.T) {
+	base := t.TempDir()
+	realDB := filepath.Join(base, "real.db")
+	if err := os.WriteFile(realDB, []byte("placeholder"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(realDB+"-wal", []byte("uncheckpointed-wal-frames"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	linkDir := filepath.Join(base, "links")
+	if err := os.MkdirAll(linkDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	alias := filepath.Join(linkDir, "alias.db")
+	if err := os.Symlink(realDB, alias); err != nil {
+		t.Skipf("symlinks unavailable: %v", err)
+	}
+	resolved, err := filepath.EvalSymlinks(alias)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hasNoUncheckpointedWAL(resolved) {
+		t.Fatal("expected resolved symlink target with non-empty -wal to report active WAL")
+	}
+}

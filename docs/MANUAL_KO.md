@@ -117,9 +117,9 @@ flowchart LR
 ### Debian / Ubuntu (`.deb`)
 
 ```bash
-# amd64 (ARM64 호스트에서는 rustfs-migration_0.2.0_arm64.deb 사용)
-sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+# amd64 (ARM64 호스트에서는 rustfs-migration_0.3.0_arm64.deb 사용)
+sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
 
 migration --version
 ```
@@ -127,9 +127,9 @@ migration --version
 ### RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)
 
 ```bash
-# x86_64 (ARM64 호스트에서는 rustfs-migration-0.2.0-1.aarch64.rpm 사용)
-sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+# x86_64 (ARM64 호스트에서는 rustfs-migration-0.3.0-1.aarch64.rpm 사용)
+sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
 
 migration --version
 ```
@@ -243,6 +243,11 @@ multipart_concurrency: 4                          # 대용량 객체당 병렬 �
 
 # 원본 읽기 총 대역폭 제한: 0 또는 생략 시 무제한, 20M(10진) 또는 20MiB(2진) 형식 지원
 rate_limit: 0
+
+# 목록 페이지네이션, HTTP 응답 헤더 타임아웃 및 요청당 S3 최대 시도 횟수
+list_max_keys: 100                                # ListObjectsV2 페이지 크기 (1..1000, 0 또는 생략 시 100)
+response_header_timeout: "60s"                    # HTTP 응답 헤더 대기 타임아웃 (0 또는 생략 시 60s, 최대 1h)
+max_attempts: 5                                   # 요청당 최대 S3 시도 횟수 (1..100, 0 또는 생략 시 5)
 ```
 
 ### 적용 우선순위
@@ -262,6 +267,9 @@ rate_limit: 0
 | `workers` | 기본값(`16`) | **오류** (`>= 1` 정수 필수) | **오류** (`--workers 0` 거부) |
 | `multipart_concurrency` | 기본값(`4`) | **오류** (`>= 1` 정수 필수) | **오류** |
 | `rate_limit` | **무제한** | **무제한** (YAML 제한 덮어씀) | **무제한** (`--rate-limit 0`) |
+| `list_max_keys` | 기본값(`100`) | **오류** (`1..1000` 필수) | **오류** |
+| `response_header_timeout` | 기본값(`60s`) | **오류** (`> 0` 및 `<= 1h` 필수) | **오류** |
+| `max_attempts` | 기본값(`5`) | **오류** (`1..100` 필수) | **오류** |
 | `multipart_threshold` | 기본값(`50 MiB`) | 해당 환경 변수 없음 | 해당 CLI 플래그 없음 |
 | `multipart_part_size` | 기본값(`16 MiB`) | 해당 환경 변수 없음 | 해당 CLI 플래그 없음 |
 | `spool_max_bytes` | 기본값(`1 GiB`) | 해당 환경 변수 없음 | 해당 CLI 플래그 없음 |
@@ -279,6 +287,10 @@ rate_limit: 0
 | `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR` | 로컬 상태 데이터베이스, 충돌 로그, 스풀 디렉터리 경로 |
 | `WORKERS`, `MULTIPART_CONCURRENCY` | 동시성 정수 값 (`>= 1`, 단위 없는 순수 숫자만 허용) |
 | `RATE_LIMIT` | 원본 읽기 총 대역폭 제한 (예: `20M`, `50MiB`, `0`) |
+| `LIST_MAX_KEYS` | `ListObjectsV2` 페이지 크기 (`1..1000`, 기본값 `100`) |
+| `RESPONSE_HEADER_TIMEOUT` | HTTP 응답 헤더 대기 타임아웃 (예: `60s`, `5m`; 최대 `1h`) |
+| `MAX_ATTEMPTS` (또는 `AWS_MAX_ATTEMPTS`) | 요청당 최대 S3 시도 횟수 (`1..100`, 기본값 `5`) |
+| `AWS_CA_BUNDLE` | 자체 호스팅 HTTPS S3 엔드포인트용 사용자 지정 PEM 루트 CA 번들 |
 | `SOURCE_FROZEN` | `true` 또는 `false`, `source_frozen`과 동일 |
 
 ---
@@ -304,6 +316,9 @@ rate_limit: 0
   - `--workers <정수>`: 동시 처리 객체 워커 수 재정의 (`>= 1`).
   - `--multipart-concurrency <정수>`: 대용량 객체당 병렬 파트 수 재정의 (`>= 1`).
   - `--rate-limit <속도>`: `run` / `migrate`의 원본 읽기 총 대역폭 제한 재정의 (`0` = 무제한).
+  - `--list-max-keys <정수>`: `ListObjectsV2` 페이지 크기 재정의 (`1..1000`, 기본값 `100`).
+  - `--response-header-timeout <시간>`: HTTP 응답 헤더 대기 타임아웃 재정의 (예: `60s`, `5m`; 최대 `1h`).
+  - `--max-attempts <정수>`: 요청당 최대 S3 시도 횟수 재정의 (`1..100`, 기본값 `5`).
   - `--source-frozen`: 외부에서 원본 쓰기·삭제가 동결되었음을 확인.
 - **`run` / `migrate` 전용 플래그**:
   - `--strict`: 자동 검증 게이트 모드. 이전 실행 결과를 포함해 상태 데이터베이스에 `pending`, `failed`, `conflict`, `skipped` 상태의 객체가 하나라도 남아 있으면 `0`이 아닌 종료 코드로 실패합니다.
@@ -450,5 +465,6 @@ stateDiagram-v2
 | `multipart_part_size must be >= 5242880 (5 MiB)` | S3는 마지막 파트를 제외한 파트 크기가 `5 MiB` 미만인 업로드를 거부합니다. 기본값 `16777216`(16 MiB) 이상으로 설정하세요. |
 | `spool_max_bytes` 한도 초과로 객체 실패 | 분할되지 않는 단일 객체나 단일 파트가 `spool_max_bytes`(기본값 1 GiB)보다 큽니다. `spool_max_bytes`를 늘리거나 `multipart_part_size` / `multipart_threshold`를 줄이세요. |
 | `--workers`를 높여도 `scan` 속도가 빨라지지 않음 | 정상 동작입니다. `ListObjectsV2` 페이지네이션은 구조상 순차 처리되며, `--workers`는 복사와 `diff` 단계를 가속합니다. |
+| `ListObjectsV2 ... net/http: timeout awaiting response headers` | 느린 HDD, 수백만 개의 소형 객체·삭제 마커, 또는 프록시 경유 중 깊은 페이지 조회로 `response_header_timeout`을 초과했습니다. `--list-max-keys`를 낮추고(예: `20`–`50`), `--response-header-timeout`(예: `5m`)과 `--max-attempts`(예: `10`)를 높이며, 정상 상태의 원본 스토리지 노드에 직접 연결하세요. |
 | `--rate-limit`을 설정했는데도 `diff` 실행 중 대역폭이 높음 | 정상 동작입니다. `rate_limit`은 `run` / `migrate`의 원본 읽기만 제한하며, `diff`는 양쪽 전체 본문을 최대 속도로 읽습니다. `diff`는 트래픽이 적은 시간대에 실행하세요. |
 | `create diff JSONL: ... file exists` | `--issues-jsonl`은 기존 감사 파일 덮어쓰기를 거부합니다. 아직 존재하지 않는 새 출력 경로를 지정하세요. |

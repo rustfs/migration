@@ -458,19 +458,39 @@ func (m *Migrator) checkSourceBeforeCommit(ctx context.Context, obj store.Object
 	return nil
 }
 
+type sourceStreamReader struct {
+	r io.Reader
+}
+
+func (s sourceStreamReader) Read(p []byte) (int, error) {
+	n, err := s.r.Read(p)
+	if err != nil && err != io.EOF {
+		return n, &sourceReadError{err}
+	}
+	return n, err
+}
+
 func (m *Migrator) spool(ctx context.Context, reader io.Reader, expected int64) (*os.File, [32]byte, error) {
 	var digest [32]byte
 	tmp, err := os.CreateTemp(m.Cfg.SpoolDir, "migration-*")
 	if err != nil {
-		return nil, digest, err
+		return nil, digest, fmt.Errorf("spool temp file: %w", err)
 	}
 	h := sha256.New()
-	n, err := io.Copy(io.MultiWriter(tmp, h), io.LimitReader(m.throttle(ctx, reader), expected+1))
-	if err == nil && n != expected {
-		err = fmt.Errorf("source body length mismatch: got=%d want=%d", n, expected)
+	src := io.LimitReader(sourceStreamReader{r: m.throttle(ctx, reader)}, expected+1)
+	n, err := io.Copy(io.MultiWriter(tmp, h), src)
+	if err != nil {
+		var srcErr *sourceReadError
+		if !errors.As(err, &srcErr) {
+			err = fmt.Errorf("spool temp file: %w", err)
+		}
+	} else if n != expected {
+		err = &sourceReadError{fmt.Errorf("source body length mismatch: got=%d want=%d", n, expected)}
 	}
 	if err == nil {
-		_, err = tmp.Seek(0, io.SeekStart)
+		if _, seekErr := tmp.Seek(0, io.SeekStart); seekErr != nil {
+			err = fmt.Errorf("spool temp file: %w", seekErr)
+		}
 	}
 	if err != nil {
 		tmp.Close()
@@ -497,7 +517,7 @@ func (m *Migrator) copySingle(ctx context.Context, obj store.Object, snap source
 	}
 	tmp, digest, err := m.spool(ctx, out.Body, obj.Size)
 	if err != nil {
-		return &sourceReadError{err}
+		return err
 	}
 	defer os.Remove(tmp.Name())
 	defer tmp.Close()
@@ -632,7 +652,7 @@ partLoop:
 			}
 			tmp, _, err := m.spool(partCtx, get.Body, length)
 			if err != nil {
-				record(&sourceReadError{err})
+				record(err)
 				return
 			}
 			defer os.Remove(tmp.Name())

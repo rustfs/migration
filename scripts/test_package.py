@@ -67,6 +67,29 @@ class PackageScriptTests(unittest.TestCase):
                     self.assertTrue(deb.with_name(deb.name + ".sha256").is_file())
                     self.assertTrue(rpm.with_name(rpm.name + ".sha256").is_file())
 
+    def test_tar_archive_normalizes_root_ownership(self):
+        import tarfile
+
+        with tempfile.TemporaryDirectory() as temp:
+            tmp = Path(temp)
+            out = tmp / "dist"
+
+            def fake_go_build(cmd, **kwargs):
+                out_flag = cmd.index("-o") + 1
+                Path(cmd[out_flag]).write_bytes(b"fake-linux-binary")
+
+            with mock.patch.dict(os.environ, {"MIGRATION_VERSION": "v0.3.0"}, clear=False), \
+                 mock.patch("subprocess.run", side_effect=fake_go_build):
+                packager.build_target("linux-amd64", out, linux_packages=False)
+
+            tar_path = out / "migration-linux-amd64.tar.gz"
+            self.assertTrue(tar_path.is_file())
+            with tarfile.open(tar_path, "r:gz") as archive:
+                members = archive.getmembers()
+                self.assertEqual({m.name for m in members}, {"migration", "LICENSE", "README.md", "config.example.yaml"})
+                for m in members:
+                    self.assertEqual((m.uid, m.gid, m.uname, m.gname), (0, 0, "root", "root"))
+
 
 if __name__ == "__main__":
     unittest.main()
