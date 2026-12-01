@@ -23,15 +23,15 @@
 
 [GitHub Releases](https://github.com/rustfs/migration/releases) 또는 [CI/CD Artifacts](https://github.com/rustfs/migration/actions/workflows/ci-cd.yml)에서 미리 빌드된 패키지를 내려받은 뒤, 설치 전에 `.sha256` 체크섬을 검증하세요.
 
-- **Debian / Ubuntu (`.deb`)**: `rustfs-migration_0.2.0_amd64.deb` / `rustfs-migration_0.2.0_arm64.deb`
+- **Debian / Ubuntu (`.deb`)**: `rustfs-migration_0.3.0_amd64.deb` / `rustfs-migration_0.3.0_arm64.deb`
   ```bash
-  sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-  sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+  sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+  sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
   ```
-- **RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)**: `rustfs-migration-0.2.0-1.x86_64.rpm` / `rustfs-migration-0.2.0-1.aarch64.rpm`
+- **RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)**: `rustfs-migration-0.3.0-1.x86_64.rpm` / `rustfs-migration-0.3.0-1.aarch64.rpm`
   ```bash
-  sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-  sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+  sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+  sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
   ```
 - **Linux 독립 실행 바이너리 / `.tar.gz`**: `migration-linux-amd64(.tar.gz)` / `migration-linux-arm64(.tar.gz)`
 - **Windows (`amd64`)**: `migration-windows-amd64.zip` / `migration-windows-amd64.exe`
@@ -97,11 +97,14 @@ multipart_threshold: 52428800           # 멀티파트 전환 기준 크기 (기
 multipart_part_size: 16777216           # 파트 크기 (기본값 16 MiB, 허용 범위 5 MiB..5 GiB)
 multipart_concurrency: 4                # 대용량 객체당 병렬 파트 수 (1..64, workers와의 곱 <= 4096)
 rate_limit: 0                           # 원본 읽기 총 대역폭 제한 (예: 20M 또는 20MiB, 0 = 무제한)
+list_max_keys: 100                      # ListObjectsV2 페이지 크기 (1..1000, 0 또는 생략 시 100)
+response_header_timeout: "60s"          # HTTP 응답 헤더 타임아웃 (0 또는 생략 시 60s, 최대 1h)
+max_attempts: 5                         # 요청당 최대 S3 시도 횟수 (1..100, 0 또는 생략 시 5)
 ```
 
 - **엄격한 파싱**: 알 수 없는 YAML 키나 다중 문서 YAML 파일이 감지되면 시작 시점에 즉시 실패합니다. 엔드포인트 URL은 자격 증명, 쿼리 문자열, `#` 프래그먼트가 포함되지 않은 순수 `http://` 또는 `https://` 형식만 허용됩니다.
 - **적용 우선순위**: `CLI 플래그 > 환경 변수 > YAML > 내장 기본값`
-- **환경 변수**: `OLD_ENDPOINT`, `OLD_AK`, `OLD_SK`, `OLD_REGION`, `OLD_SESSION_TOKEN`, `NEW_ENDPOINT`, `NEW_AK`, `NEW_SK`, `NEW_REGION`, `NEW_SESSION_TOKEN`, `REGION`, `BUCKET`, `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR`, `WORKERS`, `MULTIPART_CONCURRENCY`, `RATE_LIMIT`, `SOURCE_FROZEN`
+- **환경 변수**: `OLD_ENDPOINT`, `OLD_AK`, `OLD_SK`, `OLD_REGION`, `OLD_SESSION_TOKEN`, `NEW_ENDPOINT`, `NEW_AK`, `NEW_SK`, `NEW_REGION`, `NEW_SESSION_TOKEN`, `REGION`, `BUCKET`, `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR`, `WORKERS`, `MULTIPART_CONCURRENCY`, `RATE_LIMIT`, `LIST_MAX_KEYS`, `RESPONSE_HEADER_TIMEOUT`, `MAX_ATTEMPTS`(또는 `AWS_MAX_ATTEMPTS`), `SOURCE_FROZEN`, `AWS_CA_BUNDLE`
 
 설정 계층별 `0` 값 처리 규칙, 단위 환산(10진 `20M` 대 2진 `20MiB`), 디스크·대역폭 용량 산정에 대한 자세한 내용은 [사용자 매뉴얼](docs/MANUAL_KO.md)을 참고하세요.
 

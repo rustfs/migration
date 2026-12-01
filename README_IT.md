@@ -23,15 +23,15 @@ Progettato attorno a quattro garanzie di sicurezza rigorose:
 
 Scarica i pacchetti precompilati da [GitHub Releases](https://github.com/rustfs/migration/releases) o dagli [Artifact CI/CD](https://github.com/rustfs/migration/actions/workflows/ci-cd.yml) e verifica i rispettivi checksum `.sha256` prima di procedere all'installazione:
 
-- **Debian / Ubuntu (`.deb`)**: `rustfs-migration_0.2.0_amd64.deb` / `rustfs-migration_0.2.0_arm64.deb`
+- **Debian / Ubuntu (`.deb`)**: `rustfs-migration_0.3.0_amd64.deb` / `rustfs-migration_0.3.0_arm64.deb`
   ```bash
-  sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-  sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+  sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+  sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
   ```
-- **RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)**: `rustfs-migration-0.2.0-1.x86_64.rpm` / `rustfs-migration-0.2.0-1.aarch64.rpm`
+- **RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)**: `rustfs-migration-0.3.0-1.x86_64.rpm` / `rustfs-migration-0.3.0-1.aarch64.rpm`
   ```bash
-  sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-  sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+  sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+  sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
   ```
 - **Binario standalone Linux / `.tar.gz`**: `migration-linux-amd64(.tar.gz)` / `migration-linux-arm64(.tar.gz)`
 - **Windows (`amd64`)**: `migration-windows-amd64.zip` / `migration-windows-amd64.exe`
@@ -97,11 +97,14 @@ multipart_threshold: 52428800           # 50 MiB
 multipart_part_size: 16777216           # 16 MiB (intervallo ammesso: 5 MiB..5 GiB)
 multipart_concurrency: 4                # Parti parallele per singolo oggetto grande (1..64; prodotto <= 4096)
 rate_limit: 0                           # Tetto aggregato in lettura dal sorgente (es. 20M o 20MiB; 0 = illimitato)
+list_max_keys: 100                      # Dimensione pagina ListObjectsV2 (1..1000; 0/omesso = 100)
+response_header_timeout: "60s"          # Timeout header di risposta HTTP (0/omesso = 60s, max 1h)
+max_attempts: 5                         # Tentativi S3 massimi per richiesta (1..100; 0/omesso = 5)
 ```
 
 - **Parsing rigoroso**: chiavi YAML sconosciute e file YAML multi-documento causano un errore immediato all'avvio. Gli URL degli endpoint devono essere semplici URL `http://` o `https://` senza credenziali incorporate, stringhe di query o frammenti `#`.
 - **Ordine di precedenza**: `Flag CLI > Variabili d'ambiente > YAML > Valori predefiniti`.
-- **Variabili d'ambiente**: `OLD_ENDPOINT`, `OLD_AK`, `OLD_SK`, `OLD_REGION`, `OLD_SESSION_TOKEN`, `NEW_ENDPOINT`, `NEW_AK`, `NEW_SK`, `NEW_REGION`, `NEW_SESSION_TOKEN`, `REGION`, `BUCKET`, `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR`, `WORKERS`, `MULTIPART_CONCURRENCY`, `RATE_LIMIT`, `SOURCE_FROZEN`.
+- **Variabili d'ambiente**: `OLD_ENDPOINT`, `OLD_AK`, `OLD_SK`, `OLD_REGION`, `OLD_SESSION_TOKEN`, `NEW_ENDPOINT`, `NEW_AK`, `NEW_SK`, `NEW_REGION`, `NEW_SESSION_TOKEN`, `REGION`, `BUCKET`, `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR`, `WORKERS`, `MULTIPART_CONCURRENCY`, `RATE_LIMIT`, `LIST_MAX_KEYS`, `RESPONSE_HEADER_TIMEOUT`, `MAX_ATTEMPTS` (o `AWS_MAX_ATTEMPTS`), `SOURCE_FROZEN`, `AWS_CA_BUNDLE`.
 
 Consulta il [Manuale utente](docs/MANUAL_IT.md) per le regole dettagliate sul valore `0`, le conversioni tra unità (`20M` decimale vs `20MiB` binario) e il dimensionamento di disco e banda.
 

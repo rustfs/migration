@@ -158,26 +158,25 @@ func TestListObjectsResponseHeaderTimeoutAndRetryRecovery(t *testing.T) {
 
 func TestRetryQuotaDoesNotExhaustAcrossSustainedTransientTimeouts(t *testing.T) {
 	var mu sync.Mutex
-	seen := map[string]bool{}
-	markFirst := func(k string) bool {
+	seen := map[string]int{}
+	recordAttempt := func(k string) int {
 		mu.Lock()
 		defer mu.Unlock()
-		if seen[k] {
-			return false
-		}
-		seen[k] = true
-		return true
+		seen[k]++
+		return seen[k]
 	}
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// Stall the first attempt of every distinct prefix past the 100ms header
-		// timeout, and answer the retry immediately. Over 64 logical operations
-		// (64 * 10 = 640 timeout cost > 500 default SDK quota, 0 refunded), the
-		// SDK's default retry rate limiter would fail later operations.
+		// Stall the first TWO attempts of every distinct prefix past the 40ms header
+		// timeout, then succeed on attempt 3. Each failed retry permanently consumes
+		// 10 tokens (not refunded on attempt 2's failure), while attempt 3 refunds
+		// its own 10-token cost plus 1 success token -> net -9 tokens per operation.
+		// Over 64 operations (64 * 9 = 576 > 500 default SDK quota), the default SDK
+		// retry limiter exhausts its bucket and fails later operations.
 		prefix := r.URL.Query().Get("prefix")
-		if markFirst(prefix) {
+		if recordAttempt(prefix) <= 2 {
 			select {
-			case <-time.After(300 * time.Millisecond):
+			case <-time.After(150 * time.Millisecond):
 			case <-r.Context().Done():
 				return
 			}
@@ -187,44 +186,175 @@ func TestRetryQuotaDoesNotExhaustAcrossSustainedTransientTimeouts(t *testing.T) 
 	}))
 	defer srv.Close()
 
-	cli, err := NewWithOptions(context.Background(), config.Endpoint{
+	runWorkload := func(cli *s3.Client, tag string) error {
+		const workers = 16
+		const perWorker = 4
+		errCh := make(chan error, workers*perWorker)
+		doneCh := make(chan struct{}, workers)
+		for w := 0; w < workers; w++ {
+			w := w
+			go func() {
+				defer func() { doneCh <- struct{}{} }()
+				for i := 0; i < perWorker; i++ {
+					pfx := fmt.Sprintf("%s-w%d-i%d", tag, w, i)
+					_, err := cli.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{
+						Bucket: aws.String("writ"),
+						Prefix: aws.String(pfx),
+					})
+					if err != nil {
+						errCh <- fmt.Errorf("%s: %w", pfx, err)
+						return
+					}
+				}
+			}()
+		}
+		for w := 0; w < workers; w++ {
+			<-doneCh
+		}
+		close(errCh)
+		for err := range errCh {
+			return err
+		}
+		return nil
+	}
+
+	baseCli, err := NewWithOptions(context.Background(), config.Endpoint{
 		Endpoint: srv.URL, Region: "us-east-1", AccessKey: "a", SecretKey: "b",
 	}, ClientOptions{
 		IdlePerHost:           16,
-		ResponseHeaderTimeout: 100 * time.Millisecond,
-		MaxAttempts:           2,
+		ResponseHeaderTimeout: 40 * time.Millisecond,
+		MaxAttempts:           3,
 	})
 	if err != nil {
 		t.Fatal(err)
 	}
 
-	const workers = 16
-	const perWorker = 4
-	errCh := make(chan error, workers*perWorker)
-	doneCh := make(chan struct{}, workers)
-	for w := 0; w < workers; w++ {
-		w := w
-		go func() {
-			defer func() { doneCh <- struct{}{} }()
-			for i := 0; i < perWorker; i++ {
-				pfx := fmt.Sprintf("w%d-i%d", w, i)
-				_, err := cli.ListObjectsV2(context.Background(), &s3.ListObjectsV2Input{
-					Bucket: aws.String("writ"),
-					Prefix: aws.String(pfx),
-				})
-				if err != nil {
-					errCh <- fmt.Errorf("%s: %w", pfx, err)
-					return
-				}
-			}
-		}()
+	// Negative control: the SDK's default 500-token retry rate limiter exhausts
+	// its quota under this exact two-timeout-per-operation workload.
+	quotaCli := s3.New(baseCli.Options(), func(o *s3.Options) {
+		o.Retryer = retry.NewStandard(func(ro *retry.StandardOptions) {
+			ro.MaxAttempts = 3
+			ro.MaxBackoff = 2 * time.Millisecond
+		})
+	})
+	if err := runWorkload(quotaCli, "quota"); err == nil || !strings.Contains(err.Error(), "retry quota exceeded") {
+		t.Fatalf("expected default SDK retry limiter to fail with retry quota exceeded, got: %v", err)
 	}
-	for w := 0; w < workers; w++ {
-		<-doneCh
+
+	// Positive verification: NewWithOptions disables the shared retry quota
+	// (ratelimit.None), allowing all 64 operations to recover cleanly.
+	noQuotaCli := s3.New(baseCli.Options(), func(o *s3.Options) {
+		baseRetryer := o.Retryer
+		o.Retryer = retry.AddWithMaxBackoffDelay(baseRetryer, 2*time.Millisecond)
+	})
+	if err := runWorkload(noQuotaCli, "noquota"); err != nil {
+		t.Fatalf("transient timeout was not retried with quota disabled: %v", err)
 	}
-	close(errCh)
-	for err := range errCh {
-		t.Fatalf("transient timeout was not retried (retry quota exhausted?): %v", err)
+}
+
+func TestResolvedMaxAttemptsOverridesAWSEnvAndSharedConfig(t *testing.T) {
+	var attempts atomic.Int32
+	tlsSrv := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if attempts.Add(1) <= 3 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	defer tlsSrv.Close()
+
+	dir := t.TempDir()
+	caFile := filepath.Join(dir, "ca.pem")
+	pemBytes := pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: tlsSrv.Certificate().Raw})
+	if err := os.WriteFile(caFile, pemBytes, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	sharedCfg := filepath.Join(dir, "aws-config")
+	cfgContent := fmt.Sprintf("[default]\nmax_attempts = 2\nca_bundle = %s\n", caFile)
+	if err := os.WriteFile(sharedCfg, []byte(cfgContent), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	t.Run("resolved budget beats lower AWS_MAX_ATTEMPTS and shared profile", func(t *testing.T) {
+		attempts.Store(0)
+		t.Setenv("AWS_MAX_ATTEMPTS", "2")
+		t.Setenv("AWS_CONFIG_FILE", sharedCfg)
+
+		cli, err := NewWithOptions(context.Background(), config.Endpoint{
+			Endpoint: tlsSrv.URL, Region: "us-east-1", AccessKey: "a", SecretKey: "b",
+		}, ClientOptions{MaxAttempts: 5})
+		if err != nil {
+			t.Fatalf("NewWithOptions: %v", err)
+		}
+		if got := cli.Options().Retryer.MaxAttempts(); got != 5 {
+			t.Fatalf("Retryer.MaxAttempts() = %d, want 5", got)
+		}
+		fastCli := s3.New(cli.Options(), func(o *s3.Options) {
+			o.Retryer = retry.AddWithMaxBackoffDelay(o.Retryer, 2*time.Millisecond)
+		})
+		if _, err := fastCli.HeadBucket(context.Background(), &s3.HeadBucketInput{Bucket: aws.String("bkt")}); err != nil {
+			t.Fatalf("HeadBucket failed despite MaxAttempts=5 (inherited RetryMaxAttempts clobbered retryer?): %v", err)
+		}
+		if got := attempts.Load(); got != 4 {
+			t.Fatalf("attempts = %d, want 4", got)
+		}
+	})
+
+	t.Run("invalid AWS_MAX_ATTEMPTS does not break explicit override or custom CA", func(t *testing.T) {
+		attempts.Store(0)
+		t.Setenv("AWS_MAX_ATTEMPTS", "invalid")
+		t.Setenv("AWS_CONFIG_FILE", sharedCfg)
+
+		cli, err := NewWithOptions(context.Background(), config.Endpoint{
+			Endpoint: tlsSrv.URL, Region: "us-east-1", AccessKey: "a", SecretKey: "b",
+		}, ClientOptions{MaxAttempts: 5})
+		if err != nil {
+			t.Fatalf("NewWithOptions rejected overridden invalid AWS_MAX_ATTEMPTS: %v", err)
+		}
+		if os.Getenv("AWS_MAX_ATTEMPTS") != "invalid" {
+			t.Fatalf("process AWS_MAX_ATTEMPTS env was mutated: %q", os.Getenv("AWS_MAX_ATTEMPTS"))
+		}
+		fastCli := s3.New(cli.Options(), func(o *s3.Options) {
+			o.Retryer = retry.AddWithMaxBackoffDelay(o.Retryer, 2*time.Millisecond)
+		})
+		if _, err := fastCli.HeadBucket(context.Background(), &s3.HeadBucketInput{Bucket: aws.String("bkt")}); err != nil {
+			t.Fatalf("HeadBucket over shared-config ca_bundle failed: %v", err)
+		}
+		if got := attempts.Load(); got != 4 {
+			t.Fatalf("attempts = %d, want 4", got)
+		}
+	})
+}
+
+type eofAfterCancelReader struct {
+	cancel context.CancelCauseFunc
+	done   bool
+}
+
+func (r *eofAfterCancelReader) Read(p []byte) (int, error) {
+	if r.done {
+		return 0, io.EOF
+	}
+	r.done = true
+	r.cancel(context.DeadlineExceeded)
+	p[0] = 'x'
+	return 1, io.EOF
+}
+
+func (r *eofAfterCancelReader) Close() error { return nil }
+
+func TestIdleTimeoutBodyPreservesEOFWhenTimerRacesFinalRead(t *testing.T) {
+	ctx, cancel := context.WithCancelCause(context.Background())
+	body := &idleTimeoutBody{
+		ReadCloser: &eofAfterCancelReader{cancel: cancel},
+		ctx:        ctx,
+		cancel:     cancel,
+		timeout:    time.Second,
+	}
+	defer body.Close()
+	got, err := io.ReadAll(body)
+	if err != nil || string(got) != "x" {
+		t.Fatalf("expected clean EOF read of \"x\", got %q err=%v", got, err)
 	}
 }
 

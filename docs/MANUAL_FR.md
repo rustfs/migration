@@ -117,9 +117,9 @@ Téléchargez les paquets officiels depuis [GitHub Releases](https://github.com/
 ### Debian / Ubuntu (`.deb`)
 
 ```bash
-# amd64 (utilisez rustfs-migration_0.2.0_arm64.deb sur les hôtes ARM64)
-sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+# amd64 (utilisez rustfs-migration_0.3.0_arm64.deb sur les hôtes ARM64)
+sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
 
 migration --version
 ```
@@ -127,9 +127,9 @@ migration --version
 ### RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)
 
 ```bash
-# x86_64 (utilisez rustfs-migration-0.2.0-1.aarch64.rpm sur les hôtes ARM64)
-sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+# x86_64 (utilisez rustfs-migration-0.3.0-1.aarch64.rpm sur les hôtes ARM64)
+sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
 
 migration --version
 ```
@@ -243,6 +243,11 @@ multipart_concurrency: 4                          # Parties parallèles par gros
 
 # Plafond global de lecture côté source : 0 ou omis = illimité ; accepte 20M (décimal) ou 20MiB (binaire)
 rate_limit: 0
+
+# Pagination du listage, délai d'attente des en-têtes HTTP et budget de tentatives S3 par requête
+list_max_keys: 100                                # Taille de page ListObjectsV2 (1..1000 ; 0 ou omis = 100)
+response_header_timeout: "60s"                    # Délai d'attente des en-têtes HTTP (0 ou omis = 60s ; max. 1h)
+max_attempts: 5                                   # Nombre maximal de tentatives S3 par requête (1..100 ; 0 ou omis = 5)
 ```
 
 ### Ordre de priorité
@@ -262,6 +267,9 @@ Afin de prévenir les erreurs de saisie dans les scripts d'automatisation, la va
 | `workers` | Défaut (`16`) | **Erreur** (entier `>= 1` requis) | **Erreur** (`--workers 0` refusé) |
 | `multipart_concurrency` | Défaut (`4`) | **Erreur** (entier `>= 1` requis) | **Erreur** |
 | `rate_limit` | **Illimité** | **Illimité** (annule le plafond YAML) | **Illimité** (`--rate-limit 0`) |
+| `list_max_keys` | Défaut (`100`) | **Erreur** (doit être entre `1..1000`) | **Erreur** |
+| `response_header_timeout` | Défaut (`60s`) | **Erreur** (doit être `> 0` et `<= 1h`) | **Erreur** |
+| `max_attempts` | Défaut (`5`) | **Erreur** (doit être entre `1..100`) | **Erreur** |
 | `multipart_threshold` | Défaut (`50 MiB`) | Pas de variable d'env. | Pas d'option CLI |
 | `multipart_part_size` | Défaut (`16 MiB`) | Pas de variable d'env. | Pas d'option CLI |
 | `spool_max_bytes` | Défaut (`1 GiB`) | Pas de variable d'env. | Pas d'option CLI |
@@ -279,6 +287,10 @@ Si vous préférez ne pas stocker de secrets sur disque, laissez les clés vides
 | `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR` | Chemins de la base d'état locale, du journal de conflits et du répertoire tampon |
 | `WORKERS`, `MULTIPART_CONCURRENCY` | Entiers de concurrence (`>= 1`, chiffres uniquement, sans unité) |
 | `RATE_LIMIT` | Plafond global de lecture côté source (ex. `20M`, `50MiB`, `0`) |
+| `LIST_MAX_KEYS` | Taille de page `ListObjectsV2` (`1..1000`, défaut `100`) |
+| `RESPONSE_HEADER_TIMEOUT` | Délai d'attente des en-têtes de réponse HTTP (ex. `60s`, `5m` ; max. `1h`) |
+| `MAX_ATTEMPTS` (ou `AWS_MAX_ATTEMPTS`) | Nombre maximal de tentatives S3 par requête (`1..100`, défaut `5`) |
+| `AWS_CA_BUNDLE` | Fichier PEM d'autorité de certification racine personnalisée pour les points de terminaison HTTPS S3 auto-hébergés |
 | `SOURCE_FROZEN` | `true` ou `false`, équivalent à `source_frozen` |
 
 ---
@@ -304,6 +316,9 @@ Si vous préférez ne pas stocker de secrets sur disque, laissez les clés vides
   - `--workers <entier>` : surcharge le nombre d'objets traités en parallèle (`>= 1`).
   - `--multipart-concurrency <entier>` : surcharge le nombre de parties parallèles par gros objet (`>= 1`).
   - `--rate-limit <debit>` : surcharge le plafond global de lecture source pour `run` / `migrate` (`0` = illimité).
+  - `--list-max-keys <entier>` : surcharge la taille de page `ListObjectsV2` (`1..1000`, défaut `100`).
+  - `--response-header-timeout <duree>` : surcharge le délai d'attente des en-têtes HTTP (ex. `60s`, `5m` ; max. `1h`).
+  - `--max-attempts <entier>` : surcharge le nombre maximal de tentatives S3 par requête (`1..100`, défaut `5`).
   - `--source-frozen` : confirme que les écritures et suppressions côté source ont été gelées en externe.
 - **Options de `run` / `migrate`** :
   - `--strict` : mode contrôle automatisé. Retourne un code non nul si la base d'état contient encore des objets `pending`, `failed`, `conflict` ou `skipped` (y compris issus d'exécutions antérieures).
@@ -450,5 +465,6 @@ stateDiagram-v2
 | `multipart_part_size must be >= 5242880 (5 MiB)` | S3 rejette les parties non finales inférieures à 5 MiB. Conservez la valeur par défaut `16777216` (16 MiB) ou choisissez une valeur supérieure. |
 | Échec d'un objet sur le budget `spool_max_bytes` | Un objet non découpé ou une seule partie dépasse `spool_max_bytes` (1 GiB par défaut). Augmentez `spool_max_bytes` ou réduisez `multipart_part_size` / `multipart_threshold`. |
 | Augmenter `--workers` n'accélère pas `scan` | Comportement normal : la pagination `ListObjectsV2` est intrinsèquement séquentielle. `--workers` accélère la copie et `diff`. |
+| `ListObjectsV2 ... net/http: timeout awaiting response headers` | Un listage profond sur disques HDD lents, des millions de petits objets/marqueurs de suppression ou un proxy a dépassé `response_header_timeout`. Réduisez `--list-max-keys` (ex. `20`–`50`), augmentez `--response-header-timeout` (ex. `5m`) et `--max-attempts` (ex. `10`), et connectez-vous directement à un nœud de stockage source sain. |
 | Forte bande passante durant `diff` malgré `--rate-limit` | Comportement normal : `rate_limit` plafonne uniquement les lectures source lors de `run` / `migrate` ; `diff` lit le contenu intégral des deux clusters à pleine vitesse. Planifiez `diff` en heures creuses. |
 | `create diff JSONL: ... file exists` | `--issues-jsonl` refuse d'écraser un fichier d'audit existant. Indiquez un nouveau chemin de sortie. |

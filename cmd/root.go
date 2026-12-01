@@ -211,7 +211,7 @@ func runCmd() *cobra.Command {
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			return forEachBucket(cmd, true, func(ctx context.Context, cfg *config.Config, oldCli, newCli *s3.Client, bucket string) error {
-				if err := scanOne(ctx, cfg, oldCli, bucket); err != nil {
+				if err := scanOne(ctx, cfg, oldCli, bucket, true); err != nil {
 					return err
 				}
 				return migrateOne(ctx, cfg, oldCli, newCli, bucket, strict)
@@ -303,6 +303,17 @@ func runDiffBuckets(cmd *cobra.Command, diffExtra, strict bool, jsonlPath string
 	if err := cfg.ValidatePair(); err != nil {
 		return err
 	}
+	ctx, cancel := signalCtx(cmd.Context())
+	defer cancel()
+	pool := cfg.MaxInFlight()
+	oldCli, err := s3client.NewWithOptions(ctx, cfg.Old, clientOptions(cfg, pool))
+	if err != nil {
+		return err
+	}
+	newCli, err := s3client.NewWithOptions(ctx, cfg.New, clientOptions(cfg, pool))
+	if err != nil {
+		return err
+	}
 	var jsonl *os.File
 	if jsonlPath != "" {
 		if dir := filepath.Dir(jsonlPath); dir != "" && dir != "." {
@@ -317,17 +328,6 @@ func runDiffBuckets(cmd *cobra.Command, diffExtra, strict bool, jsonlPath string
 		defer func() {
 			_ = jsonl.Close()
 		}()
-	}
-	ctx, cancel := signalCtx(cmd.Context())
-	defer cancel()
-	pool := cfg.MaxInFlight()
-	oldCli, err := s3client.NewWithOptions(ctx, cfg.Old, clientOptions(cfg, pool))
-	if err != nil {
-		return err
-	}
-	newCli, err := s3client.NewWithOptions(ctx, cfg.New, clientOptions(cfg, pool))
-	if err != nil {
-		return err
 	}
 	names, err := resolveBuckets(ctx, cfg, oldCli)
 	if err != nil {
@@ -543,16 +543,20 @@ func resolveBuckets(ctx context.Context, cfg *config.Config, oldCli *s3.Client) 
 	return names, nil
 }
 
-func scanOne(ctx context.Context, cfg *config.Config, oldCli *s3.Client, bucket string) error {
+func scanOne(ctx context.Context, cfg *config.Config, oldCli *s3.Client, bucket string, bindTarget ...bool) error {
 	st, err := store.Open(cfg.DBPathFor(bucket), bucket)
 	if err != nil {
 		return err
 	}
 	defer st.Close()
-	if err := st.BindMigration(cfg.Old.Endpoint, cfg.New.Endpoint); err != nil {
+	targetEndpoint := ""
+	if len(bindTarget) > 0 && bindTarget[0] {
+		targetEndpoint = cfg.New.Endpoint
+	}
+	if err := st.BindMigration(cfg.Old.Endpoint, targetEndpoint); err != nil {
 		return err
 	}
-	log.Printf("scan: bucket=%s db=%s list_max_keys=%d (single-threaded list; --workers applies to copy and diff)", bucket, cfg.DBPathFor(bucket), cfg.ListMaxKeys)
+	log.Printf("scan: bucket=%s db=%s list_max_keys=%d (single-threaded list; --workers applies to copy and diff)", bucket, safeoutput.Escape(cfg.DBPathFor(bucket)), cfg.ListMaxKeys)
 	_, err = scanner.RunWithOptions(ctx, oldCli, bucket, st, scanner.Options{ListMaxKeys: cfg.ListMaxKeys})
 	return err
 }

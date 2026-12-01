@@ -21,7 +21,7 @@ RPM_ARCH = {"amd64": "x86_64", "arm64": "aarch64"}
 def default_version():
     helptext = (ROOT / "cmd" / "helptext.go").read_text(encoding="utf-8")
     match = re.search(r'\bVersion\s*=\s*"([^"]+)"', helptext)
-    return match.group(1) if match else "0.2.0"
+    return match.group(1) if match else "0.3.0"
 
 
 def resolve_version():
@@ -226,9 +226,16 @@ def build_target(target, output_dir, linux_packages=False):
                 for file in files:
                     package.write(file, file.name)
         else:
+            def reset_tarinfo(info):
+                info.uid = 0
+                info.gid = 0
+                info.uname = "root"
+                info.gname = "root"
+                return info
+
             with tarfile.open(archive_path, "w:gz") as package:
                 for file in files:
-                    package.add(file, arcname=file.name)
+                    package.add(file, arcname=file.name, filter=reset_tarinfo)
         write_sha256(archive_path)
 
         if linux_packages:

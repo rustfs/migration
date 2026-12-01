@@ -51,7 +51,7 @@ func (b *idleTimeoutBody) Read(p []byte) (int, error) {
 	timer := time.AfterFunc(b.timeout, func() { b.cancel(context.DeadlineExceeded) })
 	n, err := b.ReadCloser.Read(p)
 	timer.Stop()
-	if err != nil && context.Cause(b.ctx) != nil {
+	if err != nil && err != io.EOF && context.Cause(b.ctx) != nil {
 		return n, context.Cause(b.ctx)
 	}
 	return n, err

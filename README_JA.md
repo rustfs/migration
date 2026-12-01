@@ -23,15 +23,15 @@
 
 [GitHub Releases](https://github.com/rustfs/migration/releases) または [CI/CD ビルド成果物](https://github.com/rustfs/migration/actions/workflows/ci-cd.yml) からビルド済みパッケージをダウンロードし、インストール前に同梱の `.sha256` チェックサムを検証してください。
 
-- **Debian / Ubuntu（`.deb`）**：`rustfs-migration_0.2.0_amd64.deb` / `rustfs-migration_0.2.0_arm64.deb`
+- **Debian / Ubuntu（`.deb`）**：`rustfs-migration_0.3.0_amd64.deb` / `rustfs-migration_0.3.0_arm64.deb`
   ```bash
-  sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-  sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+  sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+  sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
   ```
-- **RHEL / Rocky / AlmaLinux / CentOS（`.rpm`）**：`rustfs-migration-0.2.0-1.x86_64.rpm` / `rustfs-migration-0.2.0-1.aarch64.rpm`
+- **RHEL / Rocky / AlmaLinux / CentOS（`.rpm`）**：`rustfs-migration-0.3.0-1.x86_64.rpm` / `rustfs-migration-0.3.0-1.aarch64.rpm`
   ```bash
-  sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-  sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+  sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+  sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
   ```
 - **Linux スタンドアロンバイナリ / `.tar.gz`**：`migration-linux-amd64(.tar.gz)` / `migration-linux-arm64(.tar.gz)`
 - **Windows（`amd64`）**：`migration-windows-amd64.zip` / `migration-windows-amd64.exe`
@@ -97,11 +97,14 @@ multipart_threshold: 52428800           # マルチパートアップロード�
 multipart_part_size: 16777216           # パートサイズ（デフォルト：16 MiB、許容範囲：5 MiB〜5 GiB）
 multipart_concurrency: 4                # 大容量オブジェクト 1 件あたりの並列パート数（1〜64；workers との積 <= 4096）
 rate_limit: 0                           # 移行元読み取りの合計帯域上限（例：20M、20MiB；0 = 無制限）
+list_max_keys: 100                      # ListObjectsV2 ページサイズ上限（1〜1000；0 または省略で 100）
+response_header_timeout: "60s"          # HTTP レスポンスヘッダータイムアウト（0 または省略で 60s、上限 1h）
+max_attempts: 5                         # リクエストごとの S3 最大試行回数（1〜100；0 または省略で 5）
 ```
 
 - **厳格な構文検証**：未知の YAML キーや複数ドキュメントを含む YAML ファイルは起動時に即座にエラーとなります。エンドポイント URL には、埋め込み認証情報・クエリ文字列・`#` フラグメントを含まない純粋な `http://` または `https://` URL のみ指定できます。
 - **設定の優先順位**：`CLI フラグ > 環境変数 > YAML > 組み込みデフォルト値`
-- **環境変数**：`OLD_ENDPOINT`、`OLD_AK`、`OLD_SK`、`OLD_REGION`、`OLD_SESSION_TOKEN`、`NEW_ENDPOINT`、`NEW_AK`、`NEW_SK`、`NEW_REGION`、`NEW_SESSION_TOKEN`、`REGION`、`BUCKET`、`DB_PATH`、`CONFLICT_LOG`、`SPOOL_DIR`、`WORKERS`、`MULTIPART_CONCURRENCY`、`RATE_LIMIT`、`SOURCE_FROZEN`
+- **環境変数**：`OLD_ENDPOINT`、`OLD_AK`、`OLD_SK`、`OLD_REGION`、`OLD_SESSION_TOKEN`、`NEW_ENDPOINT`、`NEW_AK`、`NEW_SK`、`NEW_REGION`、`NEW_SESSION_TOKEN`、`REGION`、`BUCKET`、`DB_PATH`、`CONFLICT_LOG`、`SPOOL_DIR`、`WORKERS`、`MULTIPART_CONCURRENCY`、`RATE_LIMIT`、`LIST_MAX_KEYS`、`RESPONSE_HEADER_TIMEOUT`、`MAX_ATTEMPTS`（または `AWS_MAX_ATTEMPTS`）、`SOURCE_FROZEN`、`AWS_CA_BUNDLE`
 
 設定レイヤーごとの `0` の扱い、単位換算（10 進の `20M` と 2 進の `20MiB` の違い）、ディスク容量や帯域の見積もりについては、[ユーザーマニュアル](docs/MANUAL_JA.md)を参照してください。
 

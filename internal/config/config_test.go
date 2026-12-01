@@ -8,6 +8,20 @@ import (
 	"testing"
 )
 
+func TestMain(m *testing.M) {
+	for _, key := range []string{
+		"OLD_ENDPOINT", "OLD_AK", "OLD_SK", "OLD_REGION", "OLD_SESSION_TOKEN",
+		"NEW_ENDPOINT", "NEW_AK", "NEW_SK", "NEW_REGION", "NEW_SESSION_TOKEN",
+		"REGION", "BUCKET", "DB_PATH", "CONFLICT_LOG", "SPOOL_DIR",
+		"WORKERS", "MULTIPART_CONCURRENCY", "RATE_LIMIT",
+		"LIST_MAX_KEYS", "RESPONSE_HEADER_TIMEOUT", "MAX_ATTEMPTS", "AWS_MAX_ATTEMPTS",
+		"SOURCE_FROZEN",
+	} {
+		_ = os.Unsetenv(key)
+	}
+	os.Exit(m.Run())
+}
+
 func TestLoadAppliesEnvironmentOverrides(t *testing.T) {
 	t.Setenv("OLD_ENDPOINT", "http://old-env:9000")
 	t.Setenv("OLD_AK", "old-env-ak")

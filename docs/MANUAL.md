@@ -117,9 +117,9 @@ Download official release artifacts from [GitHub Releases](https://github.com/ru
 ### Debian / Ubuntu (`.deb`)
 
 ```bash
-# amd64 (use rustfs-migration_0.2.0_arm64.deb on ARM64 hosts)
-sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+# amd64 (use rustfs-migration_0.3.0_arm64.deb on ARM64 hosts)
+sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
 
 migration --version
 ```
@@ -127,9 +127,9 @@ migration --version
 ### RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)
 
 ```bash
-# x86_64 (use rustfs-migration-0.2.0-1.aarch64.rpm on ARM64 hosts)
-sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+# x86_64 (use rustfs-migration-0.3.0-1.aarch64.rpm on ARM64 hosts)
+sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
 
 migration --version
 ```
@@ -316,6 +316,9 @@ Leave secrets empty in `config.yaml` and inject them via environment variables w
   - `--workers <int>`: Override concurrent object workers (`>= 1`).
   - `--multipart-concurrency <int>`: Override parallel parts per large object (`>= 1`).
   - `--rate-limit <rate>`: Override source-read aggregate cap for `run` / `migrate` (`0` = unlimited).
+  - `--list-max-keys <int>`: Override `ListObjectsV2` page size (`1..1000`, default `100`).
+  - `--response-header-timeout <duration>`: Override HTTP response-header timeout (e.g., `60s`, `5m`; max `1h`).
+  - `--max-attempts <int>`: Override per-request S3 attempt budget (`1..100`, default `5`).
   - `--source-frozen`: Confirm source writes and deletes are frozen externally.
 - **`run` / `migrate` flags**:
   - `--strict`: Automated gate mode. Exits non-zero if the state database still contains any `pending`, `failed`, `conflict`, or `skipped` objects (including results from earlier runs).

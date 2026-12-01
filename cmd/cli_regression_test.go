@@ -17,6 +17,21 @@ import (
 	"github.com/rustfs/migration/internal/store"
 )
 
+func TestMain(m *testing.M) {
+	for _, key := range []string{
+		"OLD_ENDPOINT", "OLD_AK", "OLD_SK", "OLD_REGION", "OLD_SESSION_TOKEN",
+		"NEW_ENDPOINT", "NEW_AK", "NEW_SK", "NEW_REGION", "NEW_SESSION_TOKEN",
+		"REGION", "BUCKET", "DB_PATH", "CONFLICT_LOG", "SPOOL_DIR",
+		"WORKERS", "MULTIPART_CONCURRENCY", "RATE_LIMIT",
+		"LIST_MAX_KEYS", "RESPONSE_HEADER_TIMEOUT", "MAX_ATTEMPTS", "AWS_MAX_ATTEMPTS",
+		"AWS_CA_BUNDLE", "AWS_PROFILE", "AWS_CONFIG_FILE", "AWS_SHARED_CREDENTIALS_FILE",
+		"SOURCE_FROZEN",
+	} {
+		_ = os.Unsetenv(key)
+	}
+	os.Exit(m.Run())
+}
+
 // TestCLIRunMigrateDiffWorkers drives the real cobra commands against the
 // in-process S3 stand-in. YAML asks for one worker; the flags raise it.
 // That is the regression for "the flag is what the copy and diff pools use",
@@ -438,5 +453,116 @@ workers: 8
 	}
 	if badMaxKeys.Load() || listPages.Load() != 3 || !strings.Contains(diffOut, "ok=250") {
 		t.Fatalf("default diff unexpected state: badMaxKeys=%v pages=%d\n%s", badMaxKeys.Load(), listPages.Load(), diffOut)
+	}
+}
+
+func TestCLIMaxAttemptsPrecedenceOverInvalidOrLowerAWSEnv(t *testing.T) {
+	lm := time.Date(2026, 12, 1, 4, 0, 0, 0, time.UTC)
+	oldBackend := fakes3.NewWithObjects(t, "photos", map[string][]byte{
+		"11/方案/合同 1+2%final.docx": []byte("plus-and-percent"),
+	}, lm)
+	defer oldBackend.Close()
+
+	var listAttempts atomic.Int32
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Path == "/" && r.URL.RawQuery == "max-buckets=1000" {
+			if listAttempts.Add(1) <= 2 {
+				w.WriteHeader(http.StatusServiceUnavailable)
+				return
+			}
+		}
+		oldBackend.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer oldSrv.Close()
+
+	newS3 := fakes3.New(t)
+	defer newS3.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	writeClusterConfig(t, cfgPath, oldSrv.URL, newS3.URL, filepath.Join(dir, "migration.db"), filepath.Join(dir, "conflict.log"), dir, "workers: 1\n")
+
+	// Case 1: AWS_MAX_ATTEMPTS=invalid overridden by --max-attempts 4.
+	t.Setenv("AWS_MAX_ATTEMPTS", "invalid")
+	if out, err := execRootStdout(t, "list", "-c", cfgPath, "--max-attempts", "4"); err != nil || !strings.Contains(out, "photos") {
+		t.Fatalf("list with --max-attempts overriding invalid AWS_MAX_ATTEMPTS failed: err=%v out=%q", err, out)
+	}
+	if os.Getenv("AWS_MAX_ATTEMPTS") != "invalid" {
+		t.Fatalf("AWS_MAX_ATTEMPTS env was mutated: %q", os.Getenv("AWS_MAX_ATTEMPTS"))
+	}
+
+	// Case 2: AWS_MAX_ATTEMPTS=invalid overridden by MAX_ATTEMPTS=4.
+	listAttempts.Store(0)
+	t.Setenv("MAX_ATTEMPTS", "4")
+	if out, err := execRootStdout(t, "list", "-c", cfgPath); err != nil || !strings.Contains(out, "photos") {
+		t.Fatalf("list with MAX_ATTEMPTS overriding invalid AWS_MAX_ATTEMPTS failed: err=%v out=%q", err, out)
+	}
+
+	// Case 3: AWS_MAX_ATTEMPTS=1 overridden by --max-attempts 4 (and plus-sign key round-trip).
+	listAttempts.Store(0)
+	t.Setenv("MAX_ATTEMPTS", "")
+	t.Setenv("AWS_MAX_ATTEMPTS", "1")
+	if out, err := execRoot(t, "run", "-c", cfgPath, "--strict", "--max-attempts", "4"); err != nil {
+		t.Fatalf("run --max-attempts 4 failed when AWS_MAX_ATTEMPTS=1: %v\n%s", err, out)
+	}
+	if got, ok := newS3.Object("photos", "11/方案/合同 1+2%final.docx"); !ok || string(got) != "plus-and-percent" {
+		t.Fatalf("plus-sign key was corrupted during listing/copy: ok=%v got=%q", ok, got)
+	}
+	diffOut, err := execRootStdout(t, "diff", "-c", cfgPath, "--strict", "--max-attempts", "4")
+	if err != nil || !strings.Contains(diffOut, "ok=1") {
+		t.Fatalf("diff --strict failed for plus-sign key: err=%v\n%s", err, diffOut)
+	}
+}
+
+func TestCLIScanDoesNotBindUnvalidatedTargetAndDiffSkipsJSONLOnBadCA(t *testing.T) {
+	lm := time.Date(2026, 12, 1, 4, 30, 0, 0, time.UTC)
+	src := fakes3.NewWithObjects(t, "photos", map[string][]byte{"a.txt": []byte("hello")}, lm)
+	defer src.Close()
+	dst := fakes3.New(t)
+	defer dst.Close()
+	otherDst := fakes3.New(t)
+	defer otherDst.Close()
+
+	dir := t.TempDir()
+	dbPath := filepath.Join(dir, "migration.db")
+	conflictPath := filepath.Join(dir, "conflict.log")
+	cfgPath := filepath.Join(dir, "config.yaml")
+
+	// Start with template placeholder new.endpoint during source-only scan.
+	writeClusterConfig(t, cfgPath, src.URL, "http://haproxy.new.local:9000", dbPath, conflictPath, dir, "bucket: photos\nworkers: 1\n")
+	if out, err := execRoot(t, "scan", "-c", cfgPath); err != nil {
+		t.Fatalf("source-only scan failed: %v\n%s", err, out)
+	}
+
+	// Update config with the real destination before running migrate.
+	writeClusterConfig(t, cfgPath, src.URL, dst.URL, dbPath, conflictPath, dir, "bucket: photos\nworkers: 1\n")
+	if out, err := execRoot(t, "migrate", "-c", cfgPath, "--strict"); err != nil {
+		t.Fatalf("migrate failed after updating placeholder target endpoint: %v\n%s", err, out)
+	}
+
+	// Once migrated against dst.URL, running against otherDst.URL must fail BEFORE invalidating scan completeness.
+	writeClusterConfig(t, cfgPath, src.URL, otherDst.URL, dbPath, conflictPath, dir, "bucket: photos\nworkers: 1\n")
+	if _, err := execRoot(t, "run", "-c", cfgPath); err == nil || !strings.Contains(err.Error(), "photos") {
+		t.Fatalf("expected run against mismatched bound target to fail, got: %v", err)
+	}
+	st, err := store.OpenExisting(dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := st.RequireCompleteScan(); err != nil {
+		_ = st.Close()
+		t.Fatalf("target mismatch during run invalidated prior completed scan: %v", err)
+	}
+	_ = st.Close()
+
+	// diff --issues-jsonl must not leave a 0-byte JSONL file when AWS_CA_BUNDLE is unreadable.
+	writeClusterConfig(t, cfgPath, src.URL, dst.URL, dbPath, conflictPath, dir, "bucket: photos\nworkers: 1\n")
+	jsonlPath := filepath.Join(dir, "bad-ca.jsonl")
+	t.Setenv("AWS_CA_BUNDLE", filepath.Join(dir, "missing-ca.pem"))
+	if _, err := execRoot(t, "diff", "-c", cfgPath, "--issues-jsonl", jsonlPath); err == nil {
+		t.Fatal("expected diff with missing AWS_CA_BUNDLE to fail")
+	}
+	if _, err := os.Stat(jsonlPath); !os.IsNotExist(err) {
+		t.Fatalf("failed client init left premature JSONL file: %v", err)
 	}
 }

@@ -457,6 +457,12 @@ func validateEndpoint(endpoint string) error {
 	if err != nil || u.Hostname() == "" || (u.Scheme != "http" && u.Scheme != "https") {
 		return fmt.Errorf("endpoint must be an absolute http or https URL")
 	}
+	if port := u.Port(); port != "" {
+		p, err := strconv.Atoi(port)
+		if err != nil || p < 1 || p > 65535 {
+			return fmt.Errorf("endpoint port %q must be between 1 and 65535", port)
+		}
+	}
 	if u.User != nil || u.RawQuery != "" || u.ForceQuery || u.Fragment != "" {
 		return fmt.Errorf("endpoint must not contain credentials, a query or a fragment")
 	}

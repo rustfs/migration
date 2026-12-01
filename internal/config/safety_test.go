@@ -47,9 +47,9 @@ func TestUnsafeBucketAndEndpointRejected(t *testing.T) {
 			t.Fatalf("accepted bucket %q", name)
 		}
 	}
-	for _, endpoint := range []string{"file:///tmp/data", "https://user:password@host", "https://host?secret=key", "host:9000"} {
+	for _, endpoint := range []string{"file:///tmp/data", "https://user:password@host", "https://host?secret=key", "host:9000", "http://host:0", "http://host:65536", "http://host:90000"} {
 		if err := validateEndpoint(endpoint); err == nil {
-			t.Fatalf("accepted unsafe endpoint")
+			t.Fatalf("accepted unsafe endpoint %q", endpoint)
 		}
 	}
 }

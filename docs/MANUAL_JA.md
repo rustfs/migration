@@ -117,9 +117,9 @@ flowchart LR
 ### Debian / Ubuntu（`.deb`）
 
 ```bash
-# amd64 用（ARM64 ホストでは rustfs-migration_0.2.0_arm64.deb を使用）
-sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+# amd64 用（ARM64 ホストでは rustfs-migration_0.3.0_arm64.deb を使用）
+sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
 
 migration --version
 ```
@@ -127,9 +127,9 @@ migration --version
 ### RHEL / Rocky / AlmaLinux / CentOS（`.rpm`）
 
 ```bash
-# x86_64 用（ARM64 ホストでは rustfs-migration-0.2.0-1.aarch64.rpm を使用）
-sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+# x86_64 用（ARM64 ホストでは rustfs-migration-0.3.0-1.aarch64.rpm を使用）
+sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
 
 migration --version
 ```
@@ -243,6 +243,11 @@ multipart_concurrency: 4                          # 大容量オブジェクト 
 
 # 移行元読み取りの合計帯域上限：0 または省略で無制限；20M（10 進）や 20MiB（2 進）表記に対応
 rate_limit: 0
+
+# 一覧取得ページング、HTTP レスポンスヘッダータイムアウト、1 リクエストあたりの S3 試行上限
+list_max_keys: 100                                # ListObjectsV2 のページサイズ（1〜1000；0 または省略で 100）
+response_header_timeout: "60s"                    # HTTP レスポンスヘッダー待機タイムアウト（0 または省略で 60s；最大 1h）
+max_attempts: 5                                   # 1 リクエストあたりの最大 S3 試行回数（1〜100；0 または省略で 5）
 ```
 
 ### 設定の優先順位
@@ -262,6 +267,9 @@ rate_limit: 0
 | `workers` | デフォルト値（`16`） | **エラー**（`>= 1` の整数が必須） | **エラー**（`--workers 0` は拒否） |
 | `multipart_concurrency` | デフォルト値（`4`） | **エラー**（`>= 1` の整数が必須） | **エラー** |
 | `rate_limit` | **無制限** | **無制限**（YAML の上限を上書き） | **無制限**（`--rate-limit 0`） |
+| `list_max_keys` | デフォルト値（`100`） | **エラー**（`1..1000` が必須） | **エラー** |
+| `response_header_timeout` | デフォルト値（`60s`） | **エラー**（`> 0` かつ `<= 1h` が必須） | **エラー** |
+| `max_attempts` | デフォルト値（`5`） | **エラー**（`1..100` が必須） | **エラー** |
 | `multipart_threshold` | デフォルト値（`50 MiB`） | 対応する環境変数なし | 対応する CLI フラグなし |
 | `multipart_part_size` | デフォルト値（`16 MiB`） | 対応する環境変数なし | 対応する CLI フラグなし |
 | `spool_max_bytes` | デフォルト値（`1 GiB`） | 対応する環境変数なし | 対応する CLI フラグなし |
@@ -279,6 +287,10 @@ rate_limit: 0
 | `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR` | ローカル状態 DB、競合ログ、スプールディレクトリの各パス |
 | `WORKERS`, `MULTIPART_CONCURRENCY` | 並列数の整数値（`>= 1`、単位なしの純粋な数値） |
 | `RATE_LIMIT` | 移行元読み取りの合計帯域上限（例：`20M`、`50MiB`、`0`） |
+| `LIST_MAX_KEYS` | `ListObjectsV2` のページサイズ（`1..1000`、デフォルト `100`） |
+| `RESPONSE_HEADER_TIMEOUT` | HTTP レスポンスヘッダー待機タイムアウト（例：`60s`、`5m`；最大 `1h`） |
+| `MAX_ATTEMPTS`（または `AWS_MAX_ATTEMPTS`） | 1 リクエストあたりの最大 S3 試行回数（`1..100`、デフォルト `5`） |
+| `AWS_CA_BUNDLE` | セルフホスト HTTPS S3 エンドポイント用のカスタム PEM ルート CA バンドル |
 | `SOURCE_FROZEN` | `true` または `false`（`source_frozen` と同等） |
 
 ---
@@ -304,6 +316,9 @@ rate_limit: 0
   - `--workers <int>`：オブジェクト並列処理数を上書き（`>= 1`）。
   - `--multipart-concurrency <int>`：大容量オブジェクト 1 件あたりの並列パート数を上書き（`>= 1`）。
   - `--rate-limit <rate>`：`run` / `migrate` における移行元読み取りの合計帯域上限を上書き（`0` = 無制限）。
+  - `--list-max-keys <int>`：`ListObjectsV2` のページサイズを上書き（`1..1000`、デフォルト `100`）。
+  - `--response-header-timeout <duration>`：HTTP レスポンスヘッダー待機タイムアウトを上書き（例：`60s`、`5m`；最大 `1h`）。
+  - `--max-attempts <int>`：1 リクエストあたりの最大 S3 試行回数を上書き（`1..100`、デフォルト `5`）。
   - `--source-frozen`：移行元の書き込み・削除を外部で凍結済みであることを宣言。
 - **`run` / `migrate` 固有フラグ**：
   - `--strict`：自動ゲートモード。前回の実行分も含め、状態 DB 内に `pending`、`failed`、`conflict`、`skipped` のオブジェクトが 1 件でも残っている場合は非ゼロで終了。
@@ -450,5 +465,6 @@ stateDiagram-v2
 | `multipart_part_size must be >= 5242880 (5 MiB)` | S3 仕様では最終パート以外を 5 MiB 未満にできません。デフォルトの `16777216`（16 MiB）以上を指定してください。 |
 | `spool_max_bytes` の上限超過でオブジェクトが失敗する | 分割されない単一オブジェクトまたは単一パートが `spool_max_bytes`（デフォルト 1 GiB）を超えています。`spool_max_bytes` を増やすか、`multipart_part_size` / `multipart_threshold` を小さくしてください。 |
 | `--workers` を増やしても `scan` が速くならない | 正常な仕様です。`ListObjectsV2` のページングは本質的に逐次処理となります。`--workers` はコピーと `diff` を高速化します。 |
+| `ListObjectsV2 ... net/http: timeout awaiting response headers` | 低速 HDD、数百万件の小ファイル・削除マーカー、またはプロキシ経由での深い一覧走査により `response_header_timeout` を超過しています。`--list-max-keys` を下げ（例：`20`〜`50`）、`--response-header-timeout`（例：`5m`）と `--max-attempts`（例：`10`）を引き上げ、健全な移行元ストレージノードへ直接接続してください。 |
 | `--rate-limit` を指定しているのに `diff` 実行時の帯域消費が高い | 正常な仕様です。`rate_limit` は `run` / `migrate` の移行元読み取りのみを制限します。`diff` は双方のオブジェクト本体をフルスピードで読み取るため、オフピーク時間帯に実施してください。 |
 | `create diff JSONL: ... file exists` | `--issues-jsonl` は既存の監査ファイルの上書きを拒否します。存在しない新しい出力ファイルパスを指定してください。 |

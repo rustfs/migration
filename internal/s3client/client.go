@@ -2,9 +2,14 @@ package s3client
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
+	"os"
+	"strconv"
 	"time"
 
 	awsv2 "github.com/aws/aws-sdk-go-v2/aws"
@@ -15,6 +20,7 @@ import (
 	"github.com/aws/aws-sdk-go-v2/credentials"
 	"github.com/aws/aws-sdk-go-v2/feature/ec2/imds"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go/logging"
 
 	"github.com/rustfs/migration/internal/config"
 )
@@ -54,26 +60,11 @@ func NewWithOptions(ctx context.Context, ep config.Endpoint, opts ClientOptions)
 	}
 	ioTimeout := max(defaultIOTimeout, headerTimeout)
 
-	// Self-hosted clusters have no EC2 IMDS; disable it on the config loader
-	// without mutating process-wide environment variables across goroutines.
-	// Pass a BuildableClient so AWS_CA_BUNDLE / ca_bundle custom RootCAs can be
-	// attached by LoadDefaultConfig before we clone and tune the transport.
-	cfg, err := awsconfig.LoadDefaultConfig(ctx,
-		awsconfig.WithRegion(ep.Region),
-		awsconfig.WithEC2IMDSClientEnableState(imds.ClientDisabled),
-		awsconfig.WithCredentialsProvider(
-			credentials.NewStaticCredentialsProvider(ep.AccessKey, ep.SecretKey, ep.SessionToken),
-		),
-		awsconfig.WithHTTPClient(awshttp.NewBuildableClient()),
-	)
+	cfg, baseTransport, err := loadAWSConfig(ctx, ep, opts.MaxAttempts)
 	if err != nil {
-		return nil, fmt.Errorf("aws config: %w", err)
+		return nil, err
 	}
 
-	var baseTransport *http.Transport
-	if bc, ok := cfg.HTTPClient.(*awshttp.BuildableClient); ok {
-		baseTransport = bc.GetTransport()
-	}
 	tr := pooledTransportFrom(baseTransport, opts.IdlePerHost, headerTimeout, ioTimeout)
 	httpClient := &http.Client{
 		Transport: idleTimeoutTransport{base: tr, timeout: ioTimeout},
@@ -86,24 +77,132 @@ func NewWithOptions(ctx context.Context, ep config.Endpoint, opts ClientOptions)
 	if maxAttempts <= 0 {
 		maxAttempts = retry.DefaultMaxAttempts
 	}
+	retryer := retry.NewStandard(func(ro *retry.StandardOptions) {
+		ro.MaxAttempts = maxAttempts
+		ro.RateLimiter = ratelimit.None
+	})
 
 	client := s3.NewFromConfig(cfg, func(o *s3.Options) {
 		o.BaseEndpoint = awsv2.String(ep.Endpoint)
 		o.UsePathStyle = true
 		o.HTTPClient = httpClient
+		// Clear any RetryMaxAttempts inherited from AWS_MAX_ATTEMPTS or shared
+		// AWS config profiles so s3.New's finalizeRetryMaxAttempts does not
+		// overwrite our resolved retryer budget after this callback.
+		o.RetryMaxAttempts = 0
 		// Disable the SDK's shared 500-token client retry quota so transient
 		// cluster stalls across concurrent workers or multi-hour scans do not
 		// exhaust tokens and silently stop retrying later pages/objects.
-		o.Retryer = retry.NewStandard(func(ro *retry.StandardOptions) {
-			ro.MaxAttempts = maxAttempts
-			ro.RateLimiter = ratelimit.None
-		})
+		o.Retryer = retryer
 		// Avoid assuming optional checksum extensions on S3-compatible servers.
 		// Migration and diff verify full SHA-256 content independently.
 		o.RequestChecksumCalculation = awsv2.RequestChecksumCalculationWhenRequired
 		o.ResponseChecksumValidation = awsv2.ResponseChecksumValidationWhenRequired
 	})
 	return client, nil
+}
+
+func loadAWSConfig(ctx context.Context, ep config.Endpoint, explicitMaxAttempts int) (awsv2.Config, *http.Transport, error) {
+	staticCreds := credentials.NewStaticCredentialsProvider(ep.AccessKey, ep.SecretKey, ep.SessionToken)
+
+	// When the caller already resolved MaxAttempts (e.g. via --max-attempts or
+	// MAX_ATTEMPTS overriding an invalid or whitespace-padded AWS_MAX_ATTEMPTS),
+	// LoadDefaultConfig would re-parse AWS_MAX_ATTEMPTS via NewEnvConfig and fail.
+	// Load shared-config and custom-CA settings directly without mutating process
+	// environment variables when AWS_MAX_ATTEMPTS is non-empty and unparseable by SDK.
+	if explicitMaxAttempts > 0 {
+		if raw, ok := os.LookupEnv("AWS_MAX_ATTEMPTS"); ok && raw != "" {
+			if _, err := strconv.ParseInt(raw, 10, 64); err != nil {
+				return loadAWSConfigWithoutEnvMaxAttempts(ctx, ep, staticCreds)
+			}
+		}
+	}
+
+	loadOpts := []func(*awsconfig.LoadOptions) error{
+		awsconfig.WithRegion(ep.Region),
+		awsconfig.WithEC2IMDSClientEnableState(imds.ClientDisabled),
+		awsconfig.WithCredentialsProvider(staticCreds),
+		awsconfig.WithHTTPClient(awshttp.NewBuildableClient()),
+	}
+	if explicitMaxAttempts > 0 {
+		preset := retry.NewStandard(func(ro *retry.StandardOptions) {
+			ro.MaxAttempts = explicitMaxAttempts
+			ro.RateLimiter = ratelimit.None
+		})
+		loadOpts = append(loadOpts, awsconfig.WithRetryer(func() awsv2.Retryer { return preset }))
+	}
+	// Self-hosted clusters have no EC2 IMDS; disable it on the config loader
+	// without mutating process-wide environment variables across goroutines.
+	// Pass a BuildableClient so AWS_CA_BUNDLE / ca_bundle custom RootCAs can be
+	// attached by LoadDefaultConfig before we clone and tune the transport.
+	cfg, err := awsconfig.LoadDefaultConfig(ctx, loadOpts...)
+	if err != nil {
+		return awsv2.Config{}, nil, fmt.Errorf("aws config: %w", err)
+	}
+	var baseTransport *http.Transport
+	if bc, ok := cfg.HTTPClient.(*awshttp.BuildableClient); ok {
+		baseTransport = bc.GetTransport()
+	}
+	return cfg, baseTransport, nil
+}
+
+func loadAWSConfigWithoutEnvMaxAttempts(ctx context.Context, ep config.Endpoint, creds awsv2.CredentialsProvider) (awsv2.Config, *http.Transport, error) {
+	explicitProfile := os.Getenv("AWS_PROFILE") != ""
+	profile := firstNonEmpty(os.Getenv("AWS_PROFILE"), os.Getenv("AWS_DEFAULT_PROFILE"), awsconfig.DefaultSharedConfigProfile)
+	var cfgFiles, credFiles []string
+	if f := os.Getenv("AWS_CONFIG_FILE"); f != "" {
+		cfgFiles = []string{f}
+	}
+	if f := os.Getenv("AWS_SHARED_CREDENTIALS_FILE"); f != "" {
+		credFiles = []string{f}
+	}
+	sharedCfg, err := awsconfig.LoadSharedConfigProfile(ctx, profile, func(o *awsconfig.LoadSharedConfigOptions) {
+		o.ConfigFiles = cfgFiles
+		o.CredentialsFiles = credFiles
+	})
+	if err != nil {
+		var notExist awsconfig.SharedConfigProfileNotExistError
+		if explicitProfile || !errors.As(err, &notExist) {
+			return awsv2.Config{}, nil, fmt.Errorf("aws config: %w", err)
+		}
+		sharedCfg = awsconfig.SharedConfig{}
+	}
+
+	bc := awshttp.NewBuildableClient()
+	if caPath := firstNonEmpty(os.Getenv("AWS_CA_BUNDLE"), sharedCfg.CustomCABundle); caPath != "" {
+		pemBytes, err := os.ReadFile(caPath)
+		if err != nil {
+			return awsv2.Config{}, nil, fmt.Errorf("aws config: read custom CA bundle %s: %w", caPath, err)
+		}
+		pool := x509.NewCertPool()
+		if !pool.AppendCertsFromPEM(pemBytes) {
+			return awsv2.Config{}, nil, fmt.Errorf("aws config: failed to load custom CA bundle PEM file %s", caPath)
+		}
+		bc = bc.WithTransportOptions(func(tr *http.Transport) {
+			if tr.TLSClientConfig == nil {
+				tr.TLSClientConfig = &tls.Config{}
+			}
+			tr.TLSClientConfig.RootCAs = pool
+		})
+	}
+
+	cfg := awsv2.Config{
+		Region:      firstNonEmpty(ep.Region, os.Getenv("AWS_REGION"), os.Getenv("AWS_DEFAULT_REGION"), sharedCfg.Region),
+		Credentials: creds,
+		HTTPClient:  bc,
+		Logger:      logging.NewStandardLogger(os.Stderr),
+		AppID:       firstNonEmpty(os.Getenv("AWS_SDK_UA_APP_ID"), sharedCfg.AppID),
+	}
+	return cfg, bc.GetTransport(), nil
+}
+
+func firstNonEmpty(vals ...string) string {
+	for _, v := range vals {
+		if v != "" {
+			return v
+		}
+	}
+	return ""
 }
 
 func pooledTransport(idlePerHost int) *http.Transport {

@@ -117,9 +117,9 @@ Scarica gli artifact ufficiali da [GitHub Releases](https://github.com/rustfs/mi
 ### Debian / Ubuntu (`.deb`)
 
 ```bash
-# amd64 (su host ARM64 usa rustfs-migration_0.2.0_arm64.deb)
-sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+# amd64 (su host ARM64 usa rustfs-migration_0.3.0_arm64.deb)
+sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
 
 migration --version
 ```
@@ -127,9 +127,9 @@ migration --version
 ### RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)
 
 ```bash
-# x86_64 (su host ARM64 usa rustfs-migration-0.2.0-1.aarch64.rpm)
-sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+# x86_64 (su host ARM64 usa rustfs-migration-0.3.0-1.aarch64.rpm)
+sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
 
 migration --version
 ```
@@ -243,6 +243,11 @@ multipart_concurrency: 4                          # Parti parallele per singolo 
 
 # Tetto aggregato alla banda in lettura dal sorgente: 0 o omesso = illimitato; supporta 20M (decimale) o 20MiB (binario)
 rate_limit: 0
+
+# Paginazione delle liste, timeout header di risposta HTTP e budget di tentativi S3 per richiesta
+list_max_keys: 100                                # Dimensione pagina ListObjectsV2 (1..1000; 0 o omesso = 100)
+response_header_timeout: "60s"                    # Timeout header di risposta HTTP (0 o omesso = 60s; max 1h)
+max_attempts: 5                                   # Tentativi S3 max per richiesta (1..100; 0 o omesso = 5)
 ```
 
 ### Ordine di precedenza
@@ -262,6 +267,9 @@ Per prevenire errori involontari negli script di automazione, il valore `0` si c
 | `workers` | Predefinito (`16`) | **Errore** (deve essere un intero `>= 1`) | **Errore** (`--workers 0` rifiutato) |
 | `multipart_concurrency` | Predefinito (`4`) | **Errore** (deve essere un intero `>= 1`) | **Errore** |
 | `rate_limit` | **Illimitato** | **Illimitato** (sovrascrive il limite YAML) | **Illimitato** (`--rate-limit 0`) |
+| `list_max_keys` | Predefinito (`100`) | **Errore** (deve essere `1..1000`) | **Errore** |
+| `response_header_timeout` | Predefinito (`60s`) | **Errore** (deve essere `> 0` e `<= 1h`) | **Errore** |
+| `max_attempts` | Predefinito (`5`) | **Errore** (deve essere `1..100`) | **Errore** |
 | `multipart_threshold` | Predefinito (`50 MiB`) | Nessuna variabile d'ambiente | Nessun flag CLI |
 | `multipart_part_size` | Predefinito (`16 MiB`) | Nessuna variabile d'ambiente | Nessun flag CLI |
 | `spool_max_bytes` | Predefinito (`1 GiB`) | Nessuna variabile d'ambiente | Nessun flag CLI |
@@ -279,6 +287,10 @@ Quando non è opportuno salvare le credenziali su disco, lasciale vuote in `conf
 | `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR` | Percorsi locali di database di stato, log conflitti e directory di spool |
 | `WORKERS`, `MULTIPART_CONCURRENCY` | Interi di concorrenza (`>= 1`, sole cifre senza unità di misura) |
 | `RATE_LIMIT` | Tetto aggregato in lettura dal sorgente (es. `20M`, `50MiB`, `0`) |
+| `LIST_MAX_KEYS` | Dimensione pagina `ListObjectsV2` (`1..1000`, predefinito `100`) |
+| `RESPONSE_HEADER_TIMEOUT` | Timeout header di risposta HTTP (es. `60s`, `5m`; max `1h`) |
+| `MAX_ATTEMPTS` (o `AWS_MAX_ATTEMPTS`) | Budget di tentativi S3 per richiesta (`1..100`, predefinito `5`) |
+| `AWS_CA_BUNDLE` | Bundle Root CA PEM personalizzato per endpoint S3 HTTPS self-hosted |
 | `SOURCE_FROZEN` | `true` o `false`, equivalente a `source_frozen` |
 
 ---
@@ -304,6 +316,9 @@ Quando non è opportuno salvare le credenziali su disco, lasciale vuote in `conf
   - `--workers <intero>`: sovrascrive il numero di worker concorrenti per oggetto (`>= 1`).
   - `--multipart-concurrency <intero>`: sovrascrive il numero di parti parallele per singolo oggetto grande (`>= 1`).
   - `--rate-limit <velocità>`: sovrascrive il tetto aggregato in lettura dal sorgente per `run` / `migrate` (`0` = illimitato).
+  - `--list-max-keys <intero>`: sovrascrive la dimensione pagina di `ListObjectsV2` (`1..1000`, predefinito `100`).
+  - `--response-header-timeout <durata>`: sovrascrive il timeout degli header di risposta HTTP (es. `60s`, `5m`; max `1h`).
+  - `--max-attempts <intero>`: sovrascrive il budget di tentativi S3 per richiesta (`1..100`, predefinito `5`).
   - `--source-frozen`: conferma che scritture e cancellazioni sul sorgente sono state congelate esternamente.
 - **Flag di `run` / `migrate`**:
   - `--strict`: modalità gate automatizzato. Restituisce codice di uscita diverso da zero se nel database di stato rimangono oggetti `pending`, `failed`, `conflict` o `skipped` (inclusi gli esiti di esecuzioni precedenti).
@@ -450,5 +465,6 @@ stateDiagram-v2
 | `multipart_part_size must be >= 5242880 (5 MiB)` | S3 rifiuta parti non finali più piccole di 5 MiB. Usa il valore predefinito `16777216` (16 MiB) o superiore. |
 | Errore su un oggetto per superamento del budget `spool_max_bytes` | Un singolo oggetto non suddiviso o una singola parte supera `spool_max_bytes` (predefinito 1 GiB). Aumenta `spool_max_bytes` oppure riduci `multipart_part_size` / `multipart_threshold`. |
 | L'aumento di `--workers` non velocizza la fase `scan` | Comportamento previsto: la paginazione di `ListObjectsV2` è intrinsecamente sequenziale. `--workers` accelera la copia e `diff`. |
+| `ListObjectsV2 ... net/http: timeout awaiting response headers` | Elencazione profonda su HDD lenti, milioni di piccoli oggetti/delete marker o un proxy ha superato `response_header_timeout`. Riduci `--list-max-keys` (es. `20`–`50`), aumenta `--response-header-timeout` (es. `5m`), aumenta `--max-attempts` (es. `10`) e collegati direttamente a un nodo storage sorgente sano. |
 | Banda elevata durante `diff` nonostante `--rate-limit` | Comportamento previsto: `rate_limit` limita solo le letture dal sorgente in `run` / `migrate`; `diff` legge integralmente entrambi i corpi alla massima velocità. Pianifica `diff` nelle fasce a basso traffico. |
 | `create diff JSONL: ... file exists` | `--issues-jsonl` rifiuta di sovrascrivere file di audit esistenti. Specifica un nuovo percorso di output. |

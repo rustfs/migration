@@ -117,9 +117,9 @@ Descargue los artefactos oficiales desde [GitHub Releases](https://github.com/ru
 ### Debian / Ubuntu (`.deb`)
 
 ```bash
-# amd64 (utilice rustfs-migration_0.2.0_arm64.deb en servidores ARM64)
-sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+# amd64 (utilice rustfs-migration_0.3.0_arm64.deb en servidores ARM64)
+sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
 
 migration --version
 ```
@@ -127,9 +127,9 @@ migration --version
 ### RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)
 
 ```bash
-# x86_64 (utilice rustfs-migration-0.2.0-1.aarch64.rpm en servidores ARM64)
-sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+# x86_64 (utilice rustfs-migration-0.3.0-1.aarch64.rpm en servidores ARM64)
+sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
 
 migration --version
 ```
@@ -243,6 +243,11 @@ multipart_concurrency: 4                          # Partes en paralelo por objet
 
 # Límite agregado de ancho de banda de lectura en el origen: 0 u omitido = sin límite; admite 20M (decimal) o 20MiB (binario)
 rate_limit: 0
+
+# Paginación de listado, tiempo de espera de cabeceras HTTP y presupuesto de intentos S3 por solicitud
+list_max_keys: 100                                # Tamaño de página de ListObjectsV2 (1..1000; 0 u omitido = 100)
+response_header_timeout: "60s"                    # Tiempo de espera de cabeceras HTTP (0 u omitido = 60s; máx. 1h)
+max_attempts: 5                                   # Máximo de intentos S3 por solicitud (1..100; 0 u omitido = 5)
 ```
 
 ### Orden de precedencia
@@ -262,6 +267,9 @@ Para prevenir errores accidentales en scripts de automatización, el valor `0` s
 | `workers` | Predeterminado (`16`) | **Error** (debe ser un entero `>= 1`) | **Error** (`--workers 0` es rechazado) |
 | `multipart_concurrency` | Predeterminado (`4`) | **Error** (debe ser un entero `>= 1`) | **Error** |
 | `rate_limit` | **Sin límite** | **Sin límite** (anula el límite del YAML) | **Sin límite** (`--rate-limit 0`) |
+| `list_max_keys` | Predeterminado (`100`) | **Error** (debe estar entre `1..1000`) | **Error** |
+| `response_header_timeout` | Predeterminado (`60s`) | **Error** (debe ser `> 0` y `<= 1h`) | **Error** |
+| `max_attempts` | Predeterminado (`5`) | **Error** (debe estar entre `1..100`) | **Error** |
 | `multipart_threshold` | Predeterminado (`50 MiB`) | Sin variable de entorno | Sin opción CLI |
 | `multipart_part_size` | Predeterminado (`16 MiB`) | Sin variable de entorno | Sin opción CLI |
 | `spool_max_bytes` | Predeterminado (`1 GiB`) | Sin variable de entorno | Sin opción CLI |
@@ -279,6 +287,10 @@ Deje los secretos vacíos en `config.yaml` e inyéctelos mediante variables de e
 | `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR` | Rutas locales de la base de datos de estado, el registro de conflictos y el directorio temporal |
 | `WORKERS`, `MULTIPART_CONCURRENCY` | Enteros de concurrencia (`>= 1`, solo dígitos sin unidades) |
 | `RATE_LIMIT` | Límite agregado de lectura en el origen (p. ej., `20M`, `50MiB`, `0`) |
+| `LIST_MAX_KEYS` | Tamaño de página de `ListObjectsV2` (`1..1000`, predeterminado `100`) |
+| `RESPONSE_HEADER_TIMEOUT` | Tiempo de espera de cabeceras de respuesta HTTP (p. ej., `60s`, `5m`; máx. `1h`) |
+| `MAX_ATTEMPTS` (o `AWS_MAX_ATTEMPTS`) | Presupuesto de intentos S3 por solicitud (`1..100`, predeterminado `5`) |
+| `AWS_CA_BUNDLE` | Paquete PEM de CA raíz personalizada para endpoints HTTPS S3 autohospedados |
 | `SOURCE_FROZEN` | `true` o `false`, equivalente a `source_frozen` |
 
 ---
@@ -304,6 +316,9 @@ Deje los secretos vacíos en `config.yaml` e inyéctelos mediante variables de e
   - `--workers <entero>`: Sobrescribe los trabajadores concurrentes por objeto (`>= 1`).
   - `--multipart-concurrency <entero>`: Sobrescribe el número de partes en paralelo por objeto grande (`>= 1`).
   - `--rate-limit <tasa>`: Sobrescribe el límite agregado de lectura en origen para `run` / `migrate` (`0` = sin límite).
+  - `--list-max-keys <entero>`: Sobrescribe el tamaño de página de `ListObjectsV2` (`1..1000`, por defecto `100`).
+  - `--response-header-timeout <duración>`: Sobrescribe el tiempo de espera de cabeceras HTTP (p. ej., `60s`, `5m`; máx. `1h`).
+  - `--max-attempts <entero>`: Sobrescribe el número máximo de intentos S3 por solicitud (`1..100`, por defecto `5`).
   - `--source-frozen`: Confirma que las escrituras y los borrados en el origen están congelados externamente.
 - **Opciones de `run` / `migrate`**:
   - `--strict`: Modo de control automatizado. Devuelve código de salida distinto de cero si la base de datos de estado aún contiene algún objeto en estado `pending`, `failed`, `conflict` o `skipped` (incluidos resultados de ejecuciones previas).
@@ -450,5 +465,6 @@ stateDiagram-v2
 | `multipart_part_size must be >= 5242880 (5 MiB)` | S3 rechaza partes no finales menores de 5 MiB. Utilice el valor predeterminado `16777216` (16 MiB) o uno superior. |
 | Un objeto falla por exceder el presupuesto de `spool_max_bytes` | Un solo objeto sin dividir o una sola parte supera `spool_max_bytes` (por defecto 1 GiB). Aumente `spool_max_bytes` o reduzca `multipart_part_size` / `multipart_threshold`. |
 | Aumentar `--workers` no acelera `scan` | Comportamiento esperado: la paginación de `ListObjectsV2` es intrínsecamente secuencial. `--workers` acelera la fase de copia y `diff`. |
+| `ListObjectsV2 ... net/http: timeout awaiting response headers` | Un listado profundo sobre discos HDD lentos, millones de objetos pequeños/marcadores de borrado o un proxy superó `response_header_timeout`. Reduzca `--list-max-keys` (p. ej., `20`–`50`), aumente `--response-header-timeout` (p. ej., `5m`) y `--max-attempts` (p. ej., `10`), y conéctese directamente a un nodo de almacenamiento de origen sano. |
 | Alto consumo de ancho de banda durante `diff` pese a `--rate-limit` | Comportamiento esperado: `rate_limit` limita únicamente las lecturas en el origen durante `run` / `migrate`; `diff` lee el contenido completo en ambos lados a máxima velocidad. Programe `diff` en horarios de baja demanda. |
 | `create diff JSONL: ... file exists` | `--issues-jsonl` rechaza sobrescribir archivos de auditoría ya existentes. Indique una nueva ruta de salida. |

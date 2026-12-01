@@ -117,9 +117,9 @@ Laden Sie die offiziellen Release-Artefakte von [GitHub Releases](https://github
 ### Debian / Ubuntu (`.deb`)
 
 ```bash
-# amd64 (auf ARM64-Systemen stattdessen rustfs-migration_0.2.0_arm64.deb verwenden)
-sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+# amd64 (auf ARM64-Systemen stattdessen rustfs-migration_0.3.0_arm64.deb verwenden)
+sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
 
 migration --version
 ```
@@ -127,9 +127,9 @@ migration --version
 ### RHEL / Rocky / AlmaLinux / CentOS (`.rpm`)
 
 ```bash
-# x86_64 (auf ARM64-Systemen stattdessen rustfs-migration-0.2.0-1.aarch64.rpm verwenden)
-sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+# x86_64 (auf ARM64-Systemen stattdessen rustfs-migration-0.3.0-1.aarch64.rpm verwenden)
+sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
 
 migration --version
 ```
@@ -243,6 +243,11 @@ multipart_concurrency: 4                          # Parallele Parts pro großem 
 
 # Gesamt-Bandbreitenlimit beim Lesen der Quelle: 0 oder weggelassen = unbegrenzt; unterstützt 20M (dezimal) oder 20MiB (binär)
 rate_limit: 0
+
+# Paginierung der Auflistung, HTTP-Response-Header-Timeout und S3-Versuchsbudget pro Anfrage
+list_max_keys: 100                                # ListObjectsV2-Seitengröße (1..1000; 0 oder weggelassen = 100)
+response_header_timeout: "60s"                    # HTTP-Response-Header-Timeout (0 oder weggelassen = 60s; max. 1h)
+max_attempts: 5                                   # Maximale S3-Versuche pro Anfrage (1..100; 0 oder weggelassen = 5)
 ```
 
 ### Rangfolge der Konfigurationsebenen
@@ -262,6 +267,9 @@ Um versehentliche Tippfehler in Automatisierungsskripten abzufangen, wird der We
 | `workers` | Standard (`16`) | **Fehler** (Ganzzahl `>= 1` erforderlich) | **Fehler** (`--workers 0` abgewiesen) |
 | `multipart_concurrency` | Standard (`4`) | **Fehler** (Ganzzahl `>= 1` erforderlich) | **Fehler** |
 | `rate_limit` | **Unbegrenzt** | **Unbegrenzt** (überschreibt YAML-Limit) | **Unbegrenzt** (`--rate-limit 0`) |
+| `list_max_keys` | Standard (`100`) | **Fehler** (muss `1..1000` sein) | **Fehler** |
+| `response_header_timeout` | Standard (`60s`) | **Fehler** (muss `> 0` und `<= 1h` sein) | **Fehler** |
+| `max_attempts` | Standard (`5`) | **Fehler** (muss `1..100` sein) | **Fehler** |
 | `multipart_threshold` | Standard (`50 MiB`) | Keine Umgebungsvariable | Kein CLI-Flag |
 | `multipart_part_size` | Standard (`16 MiB`) | Keine Umgebungsvariable | Kein CLI-Flag |
 | `spool_max_bytes` | Standard (`1 GiB`) | Keine Umgebungsvariable | Kein CLI-Flag |
@@ -279,6 +287,10 @@ Wenn Zugangsdaten nicht auf der Festplatte abgelegt werden sollen, lassen Sie di
 | `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR` | Pfade für lokale Zustandsdatenbank, Konfliktprotokoll und Spool-Verzeichnis |
 | `WORKERS`, `MULTIPART_CONCURRENCY` | Parallelitätswerte (Ganzzahlen `>= 1`, reine Ziffern ohne Einheiten) |
 | `RATE_LIMIT` | Gesamt-Leselimit für die Quelle (z. B. `20M`, `50MiB`, `0`) |
+| `LIST_MAX_KEYS` | `ListObjectsV2`-Seitengröße (`1..1000`, Standard `100`) |
+| `RESPONSE_HEADER_TIMEOUT` | HTTP-Response-Header-Timeout (z. B. `60s`, `5m`; max. `1h`) |
+| `MAX_ATTEMPTS` (oder `AWS_MAX_ATTEMPTS`) | Maximale S3-Versuche pro Anfrage (`1..100`, Standard `5`) |
+| `AWS_CA_BUNDLE` | Benutzerdefiniertes PEM-Root-CA-Bundle für selbstbetriebene HTTPS-S3-Endpunkte |
 | `SOURCE_FROZEN` | `true` oder `false`, äquivalent zu `source_frozen` |
 
 ---
@@ -304,6 +316,9 @@ Wenn Zugangsdaten nicht auf der Festplatte abgelegt werden sollen, lassen Sie di
   - `--workers <Ganzzahl>`: Anzahl paralleler Objekt-Worker überschreiben (`>= 1`).
   - `--multipart-concurrency <Ganzzahl>`: Parallele Parts pro großem Objekt überschreiben (`>= 1`).
   - `--rate-limit <Rate>`: Gesamt-Leselimit der Quelle für `run` / `migrate` überschreiben (`0` = unbegrenzt).
+  - `--list-max-keys <Ganzzahl>`: `ListObjectsV2`-Seitengröße überschreiben (`1..1000`, Standard `100`).
+  - `--response-header-timeout <Dauer>`: HTTP-Response-Header-Timeout überschreiben (z. B. `60s`, `5m`; max. `1h`).
+  - `--max-attempts <Ganzzahl>`: Maximale S3-Versuche pro Anfrage überschreiben (`1..100`, Standard `5`).
   - `--source-frozen`: Bestätigen, dass Schreib- und Löschzugriffe auf der Quelle extern gesperrt sind.
 - **Optionen für `run` / `migrate`**:
   - `--strict`: Automatisierter Gate-Modus. Beendet sich mit einem Exit-Code ungleich `0`, wenn die Zustandsdatenbank noch Objekte im Zustand `pending`, `failed`, `conflict` oder `skipped` enthält (einschließlich Ergebnissen früherer Läufe).
@@ -450,5 +465,6 @@ stateDiagram-v2
 | `multipart_part_size must be >= 5242880 (5 MiB)` | S3 lehnt nicht-abschließende Parts unter 5 MiB ab. Nutzen Sie den Standardwert `16777216` (16 MiB) oder höher. |
 | Objekt schlägt wegen des `spool_max_bytes`-Budgets fehl | Ein einzelnes ungeteiltes Objekt oder ein einzelner Part ist größer als `spool_max_bytes` (Standard: 1 GiB). Erhöhen Sie `spool_max_bytes` oder senken Sie `multipart_part_size` / `multipart_threshold`. |
 | Erhöhen von `--workers` beschleunigt `scan` nicht | Erwartetes Verhalten: Die `ListObjectsV2`-Paginierung ist systembedingt sequenziell. `--workers` beschleunigt das Kopieren sowie `diff`. |
+| `ListObjectsV2 ... net/http: timeout awaiting response headers` | Tiefe Auflistung auf langsamen HDDs, Millionen kleiner Schlüssel/Delete-Marker oder ein Proxy hat `response_header_timeout` überschritten. Senken Sie `--list-max-keys` (z. B. `20`–`50`), erhöhen Sie `--response-header-timeout` (z. B. `5m`) sowie `--max-attempts` (z. B. `10`) und verbinden Sie sich direkt mit einem gesunden Quell-Speicherknoten. |
 | Hohe Bandbreitenauslastung bei `diff` trotz `--rate-limit` | Erwartetes Verhalten: `rate_limit` drosselt ausschließlich Quell-Lesevorgänge in `run` / `migrate`; `diff` liest beide vollständigen Inhalte mit voller Geschwindigkeit. Planen Sie `diff` in verkehrsarme Zeiten ein. |
 | `create diff JSONL: ... file exists` | `--issues-jsonl` überschreibt keine vorhandenen Audit-Dateien. Geben Sie einen neuen Ausgabepfad an. |

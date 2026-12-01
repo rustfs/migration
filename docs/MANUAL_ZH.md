@@ -117,9 +117,9 @@ flowchart LR
 ### 1. Debian / Ubuntu 系统（`.deb` 安装包）
 
 ```bash
-# amd64 架构（ARM64 服务器请替换为 rustfs-migration_0.2.0_arm64.deb）
-sha256sum -c rustfs-migration_0.2.0_amd64.deb.sha256
-sudo dpkg -i rustfs-migration_0.2.0_amd64.deb
+# amd64 架构（ARM64 服务器请替换为 rustfs-migration_0.3.0_arm64.deb）
+sha256sum -c rustfs-migration_0.3.0_amd64.deb.sha256
+sudo dpkg -i rustfs-migration_0.3.0_amd64.deb
 
 migration --version
 ```
@@ -127,9 +127,9 @@ migration --version
 ### 2. RHEL / Rocky / AlmaLinux / CentOS 系统（`.rpm` 安装包）
 
 ```bash
-# x86_64 架构（ARM64 服务器请替换为 rustfs-migration-0.2.0-1.aarch64.rpm）
-sha256sum -c rustfs-migration-0.2.0-1.x86_64.rpm.sha256
-sudo rpm -Uvh rustfs-migration-0.2.0-1.x86_64.rpm
+# x86_64 架构（ARM64 服务器请替换为 rustfs-migration-0.3.0-1.aarch64.rpm）
+sha256sum -c rustfs-migration-0.3.0-1.x86_64.rpm.sha256
+sudo rpm -Uvh rustfs-migration-0.3.0-1.x86_64.rpm
 
 migration --version
 ```
@@ -315,6 +315,9 @@ max_attempts: 5                                   # 单次 S3 请求最大尝试
   - `--workers <整数>`：覆盖 `workers`（须 `>= 1`）。
   - `--multipart-concurrency <整数>`：覆盖单个大对象的分片并发（须 `>= 1`）。
   - `--rate-limit <速率>`：覆盖 `run` / `migrate` 的源端读取总带宽上限（`0` 为不限速）。
+  - `--list-max-keys <整数>`：覆盖 `ListObjectsV2` 每页最大对象数（`1~1000`，默认 `100`）。
+  - `--response-header-timeout <时长>`：覆盖等待 HTTP 响应头超时（如 `60s`、`5m`，上限 `1h`）。
+  - `--max-attempts <整数>`：覆盖每次 S3 请求最大尝试次数（`1~100`，默认 `5`）。
   - `--source-frozen`：确认已在外部冻结源端写入和删除。
 - **`run` / `migrate` 专属参数**：
   - `--strict`：严格门禁模式。跑完后只要状态库中仍有任何 `pending`、`failed`、`conflict` 或 `skipped` 记录（含历史遗留记录），即返回非零退出码。
