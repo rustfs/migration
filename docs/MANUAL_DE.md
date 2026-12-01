@@ -343,7 +343,7 @@ Obwohl `migration` kein Live-Replikations-Daemon ist, führen große Cluster hä
 
 ### Parallelitätsmodell & Grenzwerte
 
-Die Spitzenzahl gleichzeitiger HTTP-Anfragen an einen einzelnen Cluster beträgt näherungsweise **`workers × multipart_concurrency`** (harte Obergrenzen: `workers <= 1024`, `multipart_concurrency <= 64` sowie `workers × multipart_concurrency <= 4096`). Der HTTP-Transport nutzt HTTP/1.1 mit Connection-Pooling, einem 30-Sekunden-Timeout für Antwort-Header und einem 90-Sekunden-Timeout für blockierte Lese-/Schreibvorgänge (Wartepausen des Rate-Limiters zwischen Lesevorgängen lösen dieses Timeout nicht aus).
+Die Spitzenzahl gleichzeitiger HTTP-Anfragen an einen einzelnen Cluster beträgt näherungsweise **`workers × multipart_concurrency`** (harte Obergrenzen: `workers <= 1024`, `multipart_concurrency <= 64` sowie `workers × multipart_concurrency <= 4096`). Der HTTP-Transport nutzt HTTP/1.1 mit Connection-Pooling, einem konfigurierbaren Standard-Timeout von 60 Sekunden für Antwort-Header (`response_header_timeout`), einem `max(90s, response_header_timeout)`-Timeout für blockierte Lese-/Schreibvorgänge (Wartepausen des Rate-Limiters zwischen Lesevorgängen lösen dieses Timeout nicht aus) sowie standardmäßig 5 S3-Versuchen pro Anfrage (`max_attempts`) und begrenzter `ListObjectsV2`-Seitengröße (`list_max_keys`, Standard `100`).
 
 | Arbeitslast / Symptom | Empfohlene Einstellung |
 | :--- | :--- |

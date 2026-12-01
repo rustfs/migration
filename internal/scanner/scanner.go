@@ -16,6 +16,12 @@ import (
 
 const batchSize = 500
 
+// Options tunes how source buckets are listed during scan.
+type Options struct {
+	// ListMaxKeys caps each ListObjectsV2 page (1..1000; <= 0 uses default 100).
+	ListMaxKeys int
+}
+
 // Run lists every object in bucket on the source cluster and persists
 // metadata into the store. Full ListObjectsV2 (S3 has no LastModified
 // server filter); changes invalidate previous completion for that key.
@@ -25,6 +31,11 @@ const batchSize = 500
 // concurrency (workers) applies to copy and diff, not to scan.
 // rate_limit applies to copy body reads only.
 func Run(ctx context.Context, cli *s3.Client, bucket string, st *store.Store) (int64, error) {
+	return RunWithOptions(ctx, cli, bucket, st, Options{})
+}
+
+// RunWithOptions is Run with explicit listing options.
+func RunWithOptions(ctx context.Context, cli *s3.Client, bucket string, st *store.Store, opt Options) (int64, error) {
 	bound, err := st.BoundBucket()
 	if err != nil {
 		return 0, err
@@ -58,7 +69,7 @@ func Run(ctx context.Context, cli *s3.Client, bucket string, st *store.Store) (i
 		return nil
 	}
 
-	walkErr := cluster.WalkObjects(ctx, cli, bucket, func(contents []s3types.Object) error {
+	walkErr := cluster.WalkObjectsWithMaxKeys(ctx, cli, bucket, opt.ListMaxKeys, func(contents []s3types.Object) error {
 		for _, obj := range contents {
 			o := store.Object{
 				Key:  awsv2.ToString(obj.Key),

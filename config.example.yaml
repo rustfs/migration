@@ -9,6 +9,7 @@
 #   NEW_ENDPOINT NEW_AK NEW_SK NEW_REGION NEW_SESSION_TOKEN REGION
 #   BUCKET DB_PATH CONFLICT_LOG SPOOL_DIR
 #   WORKERS MULTIPART_CONCURRENCY RATE_LIMIT SOURCE_FROZEN
+#   LIST_MAX_KEYS RESPONSE_HEADER_TIMEOUT MAX_ATTEMPTS AWS_MAX_ATTEMPTS
 
 old:
   endpoint: "http://10.0.0.1:9000"     # source / 来源（只读）
@@ -76,6 +77,20 @@ multipart_concurrency: 4
 # 只限制 run / migrate 复制对象正文。scan / list 不读正文；diff 完整读取两端正文，但不受此速率参数限制。
 # 生产时段示例：rate_limit: 20M 。确认不影响业务后再调到 30M 或 50M。
 rate_limit: 0
+
+# ListObjectsV2 每页条数上限（1..1000；省略或 0 = 默认 100）。
+# 默认 100 兼顾机械硬盘（HDD）海量小文件深分页性能，避免单页扫盘过久触发响应头超时；全闪存集群可调大至 1000。
+# 命令行：--list-max-keys 100 。环境变量：LIST_MAX_KEYS。
+list_max_keys: 100
+
+# 等待 HTTP 响应头超时（省略或 0 = 默认 60s；须 > 0 且 <= 1h，需带单位如 60s、2m、5m）。
+# 源端深分页列举（timeout awaiting response headers）或大分片合并较慢时可调大，如 2m、5m。
+# 命令行：--response-header-timeout 60s 。环境变量：RESPONSE_HEADER_TIMEOUT。
+response_header_timeout: "60s"
+
+# 单次 S3 请求最大尝试次数，含首次请求（1..100；省略或 0 = 默认 5）。
+# 命令行：--max-attempts 10 。环境变量：MAX_ATTEMPTS（未设置时也兼容 AWS_MAX_ATTEMPTS）。
+max_attempts: 5
 
 # 在应用/存储层冻结源写入及删除后才设 true；本参数不自动冻结 S3。
 # 迁移和最终验收期间必须保持冻结；涉及清单对象的业务删除（包括目标端）也必须暂停或有墓碑协调。

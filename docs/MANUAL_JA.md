@@ -343,7 +343,7 @@ migration diff -c config.yaml --strict --issues-jsonl ./audit/diff-report.jsonl
 
 ### 並列モデルと上限値
 
-単一クラスタに対するピーク時の同時インフライト HTTP リクエスト数は、おおよそ **`workers × multipart_concurrency`** となります（ハードリミット：`workers <= 1024`、`multipart_concurrency <= 64`、かつ `workers × multipart_concurrency <= 4096`）。HTTP トランスポートはコネクションプーリング付きの HTTP/1.1 を使用し、レスポンスヘッダータイムアウトは 30 秒、読み書きブロックタイムアウトは 90 秒に設定されています（読み取り間のレート制限スリープ時間はタイムアウトとしてカウントされません）。
+単一クラスタに対するピーク時の同時インフライト HTTP リクエスト数は、おおよそ **`workers × multipart_concurrency`** となります（ハードリミット：`workers <= 1024`、`multipart_concurrency <= 64`、かつ `workers × multipart_concurrency <= 4096`）。HTTP トランスポートはコネクションプーリング付きの HTTP/1.1 を使用し、レスポンスヘッダータイムアウトはデフォルト 60 秒（`response_header_timeout` で変更可）、読み書きブロックタイムアウトは `max(90s, response_header_timeout)`（読み取り間のレート制限スリープ時間はタイムアウトとしてカウントされません）、リクエストごとの S3 最大試行回数はデフォルト 5 回（`max_attempts`）、`ListObjectsV2` ページ上限はデフォルト `100`（`list_max_keys`）に設定されています。
 
 | ワークロード / 現象 | 推奨チューニング |
 | :--- | :--- |

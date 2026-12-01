@@ -9,6 +9,7 @@ import (
 	"path/filepath"
 	"strconv"
 	"strings"
+	"time"
 	"unicode"
 
 	"gopkg.in/yaml.v3"
@@ -23,6 +24,17 @@ const (
 	DefaultMultipartConcurrency = 4
 	// DefaultSpoolMaxBytes bounds temporary copy data for one migration.
 	DefaultSpoolMaxBytes int64 = 1 << 30
+	// DefaultListMaxKeys bounds each ListObjectsV2 page to 100 keys so HDD-backed
+	// S3-compatible clusters return pages quickly without header timeouts.
+	DefaultListMaxKeys = 100
+	MaxListMaxKeys     = 1000
+	// DefaultResponseHeaderTimeout bounds how long the HTTP transport waits
+	// for response headers on slow listings or multipart commits.
+	DefaultResponseHeaderTimeout = 60 * time.Second
+	MaxResponseHeaderTimeout     = time.Hour
+	// DefaultMaxAttempts is the per-request S3 attempt budget (1 initial + 4 retries).
+	DefaultMaxAttempts = 5
+	MaxMaxAttempts     = 100
 )
 
 type Endpoint struct {
@@ -57,6 +69,14 @@ type Config struct {
 	// YAML 0 and a missing field both stay unlimited; this is not rewritten
 	// to a default the way workers is.
 	RateLimit ByteRate `yaml:"rate_limit"`
+
+	// ListMaxKeys caps each ListObjectsV2 page (1..1000; 0 or omitted = 100).
+	ListMaxKeys int `yaml:"list_max_keys"`
+	// ResponseHeaderTimeout bounds waiting for HTTP response headers on slow
+	// listings or multipart commits (0 or omitted = 60s).
+	ResponseHeaderTimeout Duration `yaml:"response_header_timeout"`
+	// MaxAttempts is the per-request S3 attempt budget (1..100; 0 or omitted = 5).
+	MaxAttempts int `yaml:"max_attempts"`
 }
 
 // MinMultipartPartSize is the S3 minimum for every part except the last
@@ -72,10 +92,13 @@ const MinMultipartPartSize int64 = 5 * 1024 * 1024
 const MaxMultipartPartSize int64 = 5 * 1024 * 1024 * 1024
 
 type CLIReadOptions struct {
-	SkipWorkersEnv              bool
-	SkipMultipartConcurrencyEnv bool
-	SkipRateLimitEnv            bool
-	SkipSourceFrozenEnv         bool
+	SkipWorkersEnv               bool
+	SkipMultipartConcurrencyEnv  bool
+	SkipRateLimitEnv             bool
+	SkipSourceFrozenEnv          bool
+	SkipListMaxKeysEnv           bool
+	SkipResponseHeaderTimeoutEnv bool
+	SkipMaxAttemptsEnv           bool
 }
 
 // Load parses YAML, applies env overrides and defaults. It does not require
@@ -95,6 +118,9 @@ func Load(path string) (*Config, error) {
 		return nil, err
 	}
 	if err := c.ValidateRateLimit(); err != nil {
+		return nil, err
+	}
+	if err := c.ValidateTransport(); err != nil {
 		return nil, err
 	}
 	return c, nil
@@ -179,6 +205,25 @@ func (c *Config) applyEnvWithOptions(opt CLIReadOptions) error {
 			return err
 		}
 	}
+	if !opt.SkipListMaxKeysEnv {
+		if err := applyBoundedIntEnv(&c.ListMaxKeys, "LIST_MAX_KEYS", 1, MaxListMaxKeys); err != nil {
+			return err
+		}
+	}
+	if !opt.SkipResponseHeaderTimeoutEnv {
+		if err := applyPositiveDurationEnv(&c.ResponseHeaderTimeout, "RESPONSE_HEADER_TIMEOUT"); err != nil {
+			return err
+		}
+	}
+	if !opt.SkipMaxAttemptsEnv {
+		if strings.TrimSpace(os.Getenv("MAX_ATTEMPTS")) != "" {
+			if err := applyBoundedIntEnv(&c.MaxAttempts, "MAX_ATTEMPTS", 1, MaxMaxAttempts); err != nil {
+				return err
+			}
+		} else if err := applyBoundedIntEnv(&c.MaxAttempts, "AWS_MAX_ATTEMPTS", 1, MaxMaxAttempts); err != nil {
+			return err
+		}
+	}
 	return nil
 }
 
@@ -198,6 +243,38 @@ func applyPositiveIntEnv(dst *int, key string) error {
 		return fmt.Errorf("env %s must be >= 1, got %d", key, n)
 	}
 	*dst = n
+	return nil
+}
+
+func applyBoundedIntEnv(dst *int, key string, minVal, maxVal int) error {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil
+	}
+	n, err := strconv.Atoi(raw)
+	if err != nil {
+		return fmt.Errorf("env %s=%q is not an integer", key, raw)
+	}
+	if n < minVal || n > maxVal {
+		return fmt.Errorf("env %s must be between %d and %d, got %d", key, minVal, maxVal, n)
+	}
+	*dst = n
+	return nil
+}
+
+func applyPositiveDurationEnv(dst *Duration, key string) error {
+	raw := strings.TrimSpace(os.Getenv(key))
+	if raw == "" {
+		return nil
+	}
+	d, err := ParseDuration(raw)
+	if err != nil {
+		return fmt.Errorf("env %s: %w", key, err)
+	}
+	if d <= 0 || d > MaxResponseHeaderTimeout {
+		return fmt.Errorf("env %s must be > 0 and <= %s, got %s", key, MaxResponseHeaderTimeout, d)
+	}
+	*dst = Duration(d)
 	return nil
 }
 
@@ -232,7 +309,7 @@ func (c *Config) applyDefaults() {
 		c.ConflictLog = "./conflict.log"
 	}
 	// 0 (omitted) means "use the default". Negatives are left in place so
-	// ValidateConcurrency can reject them instead of silently rewriting a typo.
+	// ValidateConcurrency / ValidateTransport can reject them instead of silently rewriting a typo.
 	if c.Workers == 0 {
 		c.Workers = DefaultWorkers
 	}
@@ -244,6 +321,15 @@ func (c *Config) applyDefaults() {
 	}
 	if c.MultipartConcurrency == 0 {
 		c.MultipartConcurrency = DefaultMultipartConcurrency
+	}
+	if c.ListMaxKeys == 0 {
+		c.ListMaxKeys = DefaultListMaxKeys
+	}
+	if c.ResponseHeaderTimeout == 0 {
+		c.ResponseHeaderTimeout = Duration(DefaultResponseHeaderTimeout)
+	}
+	if c.MaxAttempts == 0 {
+		c.MaxAttempts = DefaultMaxAttempts
 	}
 	// RateLimit 0 (omitted) stays 0: unlimited. Do not invent a default cap.
 	if c.SpoolMaxBytes == 0 {
@@ -450,6 +536,53 @@ func (c *Config) ApplyRateLimitOverride(raw string, set bool) error {
 		c.RateLimit = ByteRate(n)
 	}
 	return c.ValidateRateLimit()
+}
+
+// ValidateTransport validates S3 listing page size, HTTP response-header
+// timeout, and per-request S3 attempt limits.
+func (c *Config) ValidateTransport() error {
+	if c.ListMaxKeys < 1 || c.ListMaxKeys > MaxListMaxKeys {
+		return fmt.Errorf("list_max_keys must be between 1 and %d, got %d", MaxListMaxKeys, c.ListMaxKeys)
+	}
+	if c.ResponseHeaderTimeout <= 0 || c.ResponseHeaderTimeout.Duration() > MaxResponseHeaderTimeout {
+		return fmt.Errorf("response_header_timeout must be > 0 and <= %s, got %s", MaxResponseHeaderTimeout, c.ResponseHeaderTimeout)
+	}
+	if c.MaxAttempts < 1 || c.MaxAttempts > MaxMaxAttempts {
+		return fmt.Errorf("max_attempts must be between 1 and %d, got %d", MaxMaxAttempts, c.MaxAttempts)
+	}
+	return nil
+}
+
+// ApplyTransportOverrides applies CLI overrides for listing page size,
+// response-header timeout, and retry attempts. Priority is CLI > env > YAML > default.
+func (c *Config) ApplyTransportOverrides(
+	listMaxKeys int, listMaxKeysSet bool,
+	headerTimeoutRaw string, headerTimeoutSet bool,
+	maxAttempts int, maxAttemptsSet bool,
+) error {
+	if listMaxKeysSet {
+		if listMaxKeys < 1 || listMaxKeys > MaxListMaxKeys {
+			return fmt.Errorf("list_max_keys must be between 1 and %d, got %d", MaxListMaxKeys, listMaxKeys)
+		}
+		c.ListMaxKeys = listMaxKeys
+	}
+	if headerTimeoutSet {
+		d, err := ParseDuration(headerTimeoutRaw)
+		if err != nil {
+			return fmt.Errorf("response_header_timeout: %w", err)
+		}
+		if d <= 0 || d > MaxResponseHeaderTimeout {
+			return fmt.Errorf("response_header_timeout must be > 0 and <= %s, got %s", MaxResponseHeaderTimeout, d)
+		}
+		c.ResponseHeaderTimeout = Duration(d)
+	}
+	if maxAttemptsSet {
+		if maxAttempts < 1 || maxAttempts > MaxMaxAttempts {
+			return fmt.Errorf("max_attempts must be between 1 and %d, got %d", MaxMaxAttempts, maxAttempts)
+		}
+		c.MaxAttempts = maxAttempts
+	}
+	return c.ValidateTransport()
 }
 
 // MaxInFlight estimates per-host request fan-out: each worker may have

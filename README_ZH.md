@@ -97,11 +97,14 @@ multipart_threshold: 52428800           # 分片阈值（默认 50 MiB）
 multipart_part_size: 16777216           # 分片大小（默认 16 MiB，范围 5 MiB ~ 5 GiB）
 multipart_concurrency: 4                # 单对象分片并发（1~64；与 workers 乘积 <= 4096）
 rate_limit: 0                           # 源端读取总带宽上限（如 20M、20MiB；0 = 不限速）
+list_max_keys: 100                      # ListObjectsV2 每页条数上限（1~1000；0 或省略取 100）
+response_header_timeout: "60s"          # 等待 HTTP 响应头超时（0 或省略取 60s，上限 1h）
+max_attempts: 5                         # 单次 S3 请求最大尝试次数（1~100；0 或省略取 5）
 ```
 
 - **严格校验**：配置包含未知字段或多份 YAML 文档会立即报错退出；端点 URL 仅接受纯 `http://` 或 `https://`，不可带账密、查询参数或 `#` 锚点。
 - **生效优先级**：`命令行参数 > 环境变量 > YAML 配置 > 内置默认值`。
-- **环境变量**：`OLD_ENDPOINT`、`OLD_AK`、`OLD_SK`、`OLD_REGION`、`OLD_SESSION_TOKEN`、`NEW_ENDPOINT`、`NEW_AK`、`NEW_SK`、`NEW_REGION`、`NEW_SESSION_TOKEN`、`REGION`、`BUCKET`、`DB_PATH`、`CONFLICT_LOG`、`SPOOL_DIR`、`WORKERS`、`MULTIPART_CONCURRENCY`、`RATE_LIMIT`、`SOURCE_FROZEN`。
+- **环境变量**：`OLD_ENDPOINT`、`OLD_AK`、`OLD_SK`、`OLD_REGION`、`OLD_SESSION_TOKEN`、`NEW_ENDPOINT`、`NEW_AK`、`NEW_SK`、`NEW_REGION`、`NEW_SESSION_TOKEN`、`REGION`、`BUCKET`、`DB_PATH`、`CONFLICT_LOG`、`SPOOL_DIR`、`WORKERS`、`MULTIPART_CONCURRENCY`、`RATE_LIMIT`、`LIST_MAX_KEYS`、`RESPONSE_HEADER_TIMEOUT`、`MAX_ATTEMPTS`（兼容 `AWS_MAX_ATTEMPTS`）、`SOURCE_FROZEN`、`AWS_CA_BUNDLE`。
 
 关于 `0` 值在不同层级的含义、十进制 `MB` 与二进制 `MiB` 换算、磁盘预算和排障说明，请阅读 [完整中文使用手册](docs/MANUAL_ZH.md)。
 

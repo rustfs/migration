@@ -38,7 +38,7 @@ Workers and producer share cancellation; a fatal HEAD/GET error stops all produc
 
 Object workers, part concurrency and job queues are bounded. Multipart bodies spool to disk instead of io.ReadAll; range reads are limited to expected bytes plus one. Temporary disk remains a capacity requirement. A shared limiter covers all source body reads in migration, including the extra digest pass. Destination reads/writes and diff are not throttled by this setting.
 
-HTTP/1 connection pools follow worker fan-out. Response headers have a 30-second timeout; each blocked body Read and connection Write has a 90-second deadline. The body watchdog is inactive between reads, so low configured bandwidth does not cause false idle timeouts. Optional SDK checksum extensions are disabled unless required; application SHA-256 validation remains mandatory.
+HTTP/1 connection pools follow worker fan-out. `ListObjectsV2` bounds every page with an explicit `max-keys` (default 100 for HDD-friendly pagination, configurable `1..1000` via `list_max_keys`). Response headers default to a 60-second timeout (`response_header_timeout`), and each blocked body Read and connection Write has a `max(90s, response_header_timeout)` deadline. S3 CLI operations default to 5 attempts (`max_attempts`) with the SDK's client-wide retry token quota disabled so transient storage stalls do not exhaust retry tokens across workers or long scans, and `AWS_CA_BUNDLE` custom RootCAs are preserved on the pooled transport. The body watchdog is inactive between reads, so low configured bandwidth does not cause false idle timeouts. Optional SDK checksum extensions are disabled unless required; application SHA-256 validation remains mandatory.
 
 ## Scope and testing
 

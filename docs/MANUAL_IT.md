@@ -343,7 +343,7 @@ Sebbene `migration` non sia un demone di replica continua, sui cluster di grandi
 
 ### Modello di concorrenza e limiti
 
-Il picco di richieste HTTP simultanee verso un singolo cluster è approssimativamente **`workers × multipart_concurrency`** (limiti rigidi: `workers <= 1024`, `multipart_concurrency <= 64` e `workers × multipart_concurrency <= 4096`). Il livello di trasporto utilizza HTTP/1.1 con connection pooling, un timeout di 30 secondi sugli header di risposta e un timeout di 90 secondi su letture/scritture bloccate (le pause introdotte dal rate limiter tra una lettura e l'altra non fanno scattare questo timeout).
+Il picco di richieste HTTP simultanee verso un singolo cluster è approssimativamente **`workers × multipart_concurrency`** (limiti rigidi: `workers <= 1024`, `multipart_concurrency <= 64` e `workers × multipart_concurrency <= 4096`). Il livello di trasporto utilizza HTTP/1.1 con connection pooling, un timeout configurabile di 60 secondi per impostazione predefinita sugli header di risposta (`response_header_timeout`), un timeout `max(90s, response_header_timeout)` su letture/scritture bloccate (le pause introdotte dal rate limiter tra una lettura e l'altra non fanno scattare questo timeout), 5 tentativi S3 predefiniti per richiesta (`max_attempts`) e pagine `ListObjectsV2` limitate (`list_max_keys`, predefinito `100`).
 
 | Carico di lavoro / Sintomo | Tuning consigliato |
 | :--- | :--- |

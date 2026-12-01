@@ -404,3 +404,112 @@ func TestMultipartPartSizeMaximum(t *testing.T) {
 		t.Fatal("part size above 5 GiB accepted")
 	}
 }
+
+func TestTransportTuningDefaultsEnvAndCLIPrecedence(t *testing.T) {
+	const base = "old: {endpoint: \"http://a:1\", access_key: a, secret_key: b}\n"
+
+	t.Run("defaults when omitted or zero", func(t *testing.T) {
+		for _, yamlBody := range []string{
+			base,
+			base + "list_max_keys: 0\nresponse_header_timeout: 0\nmax_attempts: 0\n",
+			base + "response_header_timeout: 0s\n",
+		} {
+			cfg := loadPartSizeYAML(t, yamlBody)
+			if cfg.ListMaxKeys != DefaultListMaxKeys {
+				t.Fatalf("ListMaxKeys = %d, want %d", cfg.ListMaxKeys, DefaultListMaxKeys)
+			}
+			if cfg.ResponseHeaderTimeout.Duration() != DefaultResponseHeaderTimeout {
+				t.Fatalf("ResponseHeaderTimeout = %s, want %s", cfg.ResponseHeaderTimeout, DefaultResponseHeaderTimeout)
+			}
+			if cfg.MaxAttempts != DefaultMaxAttempts {
+				t.Fatalf("MaxAttempts = %d, want %d", cfg.MaxAttempts, DefaultMaxAttempts)
+			}
+		}
+	})
+
+	t.Run("yaml env aws_max_attempts and cli precedence", func(t *testing.T) {
+		path := filepath.Join(t.TempDir(), "config.yaml")
+		body := base + "list_max_keys: 250\nresponse_header_timeout: 3m\nmax_attempts: 6\n"
+		if err := os.WriteFile(path, []byte(body), 0o600); err != nil {
+			t.Fatal(err)
+		}
+
+		// Whitespace env vars must preserve YAML.
+		t.Setenv("LIST_MAX_KEYS", "   ")
+		t.Setenv("RESPONSE_HEADER_TIMEOUT", "\t")
+		t.Setenv("MAX_ATTEMPTS", " ")
+		t.Setenv("AWS_MAX_ATTEMPTS", "12")
+		cfg, err := Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ListMaxKeys != 250 || cfg.ResponseHeaderTimeout.String() != "3m0s" || cfg.MaxAttempts != 12 {
+			t.Fatalf("AWS_MAX_ATTEMPTS fallback or YAML preservation failed: keys=%d timeout=%s attempts=%d",
+				cfg.ListMaxKeys, cfg.ResponseHeaderTimeout, cfg.MaxAttempts)
+		}
+
+		// Explicit MAX_ATTEMPTS beats AWS_MAX_ATTEMPTS.
+		t.Setenv("LIST_MAX_KEYS", "500")
+		t.Setenv("RESPONSE_HEADER_TIMEOUT", "4m30s")
+		t.Setenv("MAX_ATTEMPTS", "9")
+		cfg, err = Load(path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ListMaxKeys != 500 || cfg.ResponseHeaderTimeout.String() != "4m30s" || cfg.MaxAttempts != 9 {
+			t.Fatalf("env override failed: keys=%d timeout=%s attempts=%d",
+				cfg.ListMaxKeys, cfg.ResponseHeaderTimeout, cfg.MaxAttempts)
+		}
+
+		// CLI overrides beat env and YAML.
+		if err := cfg.ApplyTransportOverrides(100, true, "5m", true, 15, true); err != nil {
+			t.Fatal(err)
+		}
+		if cfg.ListMaxKeys != 100 || cfg.ResponseHeaderTimeout.String() != "5m0s" || cfg.MaxAttempts != 15 {
+			t.Fatalf("CLI override failed: keys=%d timeout=%s attempts=%d",
+				cfg.ListMaxKeys, cfg.ResponseHeaderTimeout, cfg.MaxAttempts)
+		}
+	})
+
+	t.Run("rejects invalid values", func(t *testing.T) {
+		badYAML := []string{
+			"list_max_keys: -1\n",
+			"list_max_keys: 1001\n",
+			"response_header_timeout: -5s\n",
+			"response_header_timeout: 2h\n",
+			"response_header_timeout: 120\n",
+			"max_attempts: -1\n",
+			"max_attempts: 101\n",
+		}
+		for _, extra := range badYAML {
+			path := filepath.Join(t.TempDir(), "config.yaml")
+			if err := os.WriteFile(path, []byte(base+extra), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := Load(path); err == nil {
+				t.Fatalf("expected error for YAML %q", extra)
+			}
+		}
+
+		cfg := loadPartSizeYAML(t, base)
+		if err := cfg.ApplyTransportOverrides(0, true, "", false, 0, false); err == nil {
+			t.Fatal("expected CLI list_max_keys=0 to fail")
+		}
+		if err := cfg.ApplyTransportOverrides(0, false, "0s", true, 0, false); err == nil {
+			t.Fatal("expected CLI response_header_timeout=0s to fail")
+		}
+		if err := cfg.ApplyTransportOverrides(0, false, "", false, 0, true); err == nil {
+			t.Fatal("expected CLI max_attempts=0 to fail")
+		}
+	})
+
+	t.Run("config.example.yaml parses cleanly", func(t *testing.T) {
+		cfg, err := Load(filepath.Join("..", "..", "config.example.yaml"))
+		if err != nil {
+			t.Fatalf("config.example.yaml failed to load: %v", err)
+		}
+		if cfg.ListMaxKeys != DefaultListMaxKeys || cfg.ResponseHeaderTimeout.Duration() != DefaultResponseHeaderTimeout || cfg.MaxAttempts != DefaultMaxAttempts {
+			t.Fatalf("unexpected defaults in config.example.yaml: %+v", cfg)
+		}
+	})
+}

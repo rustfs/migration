@@ -147,12 +147,19 @@ Concurrency / 并发:
   --multipart-concurrency N     parts in parallel inside one large object (default 4)
                                 单个大对象的分片并发，默认 4
   Scan is single-threaded / 扫描（scan）始终单线程，不受 --workers 影响
-Bandwidth / 带宽:
+  Bandwidth / 带宽:
   --rate-limit SIZE             shared source-read cap for run/migrate (default unlimited)
                                 run/migrate 从源读取的合计上限，默认不限速
                                 20M/30M/50M = decimal MB/s (×1000×1000)
                                 20MiB = binary MiB/s (×1024×1024); 0 = unlimited
                                 20M 是十进制 MB/s；20MiB 才是 1024 进制；0 = 不限速
+  Timeouts & Listing / 超时与列举:
+  --list-max-keys N             ListObjectsV2 page size (1..1000, default 100)
+                                ListObjectsV2 每页条数上限（1..1000，默认 100）
+  --response-header-timeout D   HTTP response-header timeout (default 60s, e.g. 2m, 5m)
+                                等待 HTTP 响应头超时（默认 60s，慢盘可调大如 2m、5m）
+  --max-attempts N              max S3 attempts per request (1..100, default 5)
+                                单次 S3 请求最大尝试次数（1..100，默认 5）
   Priority / 优先级: CLI > env > YAML > default
                      命令行 > 环境变量 > 配置文件 > 默认值
 Env overrides / 环境变量覆盖:
@@ -160,4 +167,5 @@ Env overrides / 环境变量覆盖:
   NEW_ENDPOINT NEW_AK NEW_SK NEW_REGION
   BUCKET DB_PATH CONFLICT_LOG SPOOL_DIR REGION
   WORKERS MULTIPART_CONCURRENCY RATE_LIMIT SOURCE_FROZEN
+  LIST_MAX_KEYS RESPONSE_HEADER_TIMEOUT MAX_ATTEMPTS AWS_MAX_ATTEMPTS
   OLD_SESSION_TOKEN NEW_SESSION_TOKEN`

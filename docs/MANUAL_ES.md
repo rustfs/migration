@@ -343,7 +343,7 @@ Aunque `migration` no es un demonio de replicación en vivo, en clústeres de gr
 
 ### Modelo de concurrencia y límites
 
-El pico de peticiones HTTP simultáneas contra un mismo clúster es aproximadamente **`workers × multipart_concurrency`** (límites estrictos: `workers <= 1024`, `multipart_concurrency <= 64` y `workers × multipart_concurrency <= 4096`). La capa de transporte fuerza HTTP/1.1 con reutilización de conexiones (*connection pooling*), un tiempo de espera de 30 segundos para cabeceras de respuesta y un tiempo de espera de 90 segundos para lecturas/escrituras bloqueadas (las pausas del limitador de velocidad entre lecturas no disparan este tiempo de espera).
+El pico de peticiones HTTP simultáneas contra un mismo clúster es aproximadamente **`workers × multipart_concurrency`** (límites estrictos: `workers <= 1024`, `multipart_concurrency <= 64` y `workers × multipart_concurrency <= 4096`). La capa de transporte fuerza HTTP/1.1 con reutilización de conexiones (*connection pooling*), un tiempo de espera predeterminado y configurable de 60 segundos para cabeceras de respuesta (`response_header_timeout`), un tiempo de espera de `max(90s, response_header_timeout)` para lecturas/escrituras bloqueadas (las pausas del limitador de velocidad entre lecturas no disparan este tiempo de espera), 5 intentos S3 por petición de forma predeterminada (`max_attempts`) y páginas `ListObjectsV2` acotadas (`list_max_keys`, predeterminado `100`).
 
 | Carga de trabajo / Síntoma | Ajuste recomendado |
 | :--- | :--- |

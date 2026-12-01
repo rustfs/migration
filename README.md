@@ -97,11 +97,14 @@ multipart_threshold: 52428800           # 50 MiB
 multipart_part_size: 16777216           # 16 MiB (allowed: 5 MiB..5 GiB)
 multipart_concurrency: 4                # Parallel parts per large object (1..64; product <= 4096)
 rate_limit: 0                           # Aggregate source-read cap (e.g. 20M or 20MiB; 0 = unlimited)
+list_max_keys: 100                      # ListObjectsV2 page size (1..1000; 0/omitted = 100)
+response_header_timeout: "60s"          # HTTP response-header timeout (0/omitted = 60s, max 1h)
+max_attempts: 5                         # Per-request S3 attempt budget (1..100; 0/omitted = 5)
 ```
 
 - **Strict parsing**: Unknown YAML keys and multi-document YAML files fail fast at startup. Endpoint URLs must be plain `http://` or `https://` URLs without embedded credentials, query strings, or `#` fragments.
 - **Precedence**: `CLI flags > Environment variables > YAML > Built-in defaults`.
-- **Environment variables**: `OLD_ENDPOINT`, `OLD_AK`, `OLD_SK`, `OLD_REGION`, `OLD_SESSION_TOKEN`, `NEW_ENDPOINT`, `NEW_AK`, `NEW_SK`, `NEW_REGION`, `NEW_SESSION_TOKEN`, `REGION`, `BUCKET`, `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR`, `WORKERS`, `MULTIPART_CONCURRENCY`, `RATE_LIMIT`, `SOURCE_FROZEN`.
+- **Environment variables**: `OLD_ENDPOINT`, `OLD_AK`, `OLD_SK`, `OLD_REGION`, `OLD_SESSION_TOKEN`, `NEW_ENDPOINT`, `NEW_AK`, `NEW_SK`, `NEW_REGION`, `NEW_SESSION_TOKEN`, `REGION`, `BUCKET`, `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR`, `WORKERS`, `MULTIPART_CONCURRENCY`, `RATE_LIMIT`, `LIST_MAX_KEYS`, `RESPONSE_HEADER_TIMEOUT`, `MAX_ATTEMPTS` (or `AWS_MAX_ATTEMPTS`), `SOURCE_FROZEN`, `AWS_CA_BUNDLE`.
 
 See the [User Manual](docs/MANUAL.md) for detailed `0`-value rules, unit conversions (`20M` decimal vs `20MiB` binary), and disk/bandwidth sizing.
 
