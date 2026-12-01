@@ -48,7 +48,9 @@ func (r Result) HasGaps() bool {
 }
 
 type Options struct {
-	Workers     int
+	Workers int
+	// ListMaxKeys caps each ListObjectsV2 page (1..1000; <= 0 uses default 100).
+	ListMaxKeys int
 	ReportExtra bool
 	// TempDir overrides the directory for the temporary SQLite index used when
 	// ReportExtra is true (e.g. spool_dir). Empty uses the OS temp directory.
@@ -231,7 +233,7 @@ func Run(ctx context.Context, oldCli, newCli *s3.Client, bucket string, opt Opti
 		}()
 	}
 
-	walkErr := cluster.WalkObjects(ctx, oldCli, bucket, func(contents []types.Object) error {
+	walkErr := cluster.WalkObjectsWithMaxKeys(ctx, oldCli, bucket, opt.ListMaxKeys, func(contents []types.Object) error {
 		for _, obj := range contents {
 			key := awsv2.ToString(obj.Key)
 			item := listed{key: key, size: *obj.Size, etag: awsv2.ToString(obj.ETag)}
@@ -268,7 +270,7 @@ func Run(ctx context.Context, oldCli, newCli *s3.Client, bucket string, opt Opti
 	}
 
 	if opt.ReportExtra {
-		err := cluster.WalkObjects(ctx, newCli, bucket, func(contents []types.Object) error {
+		err := cluster.WalkObjectsWithMaxKeys(ctx, newCli, bucket, opt.ListMaxKeys, func(contents []types.Object) error {
 			for _, obj := range contents {
 				key := awsv2.ToString(obj.Key)
 				var n int
@@ -301,7 +303,7 @@ func RunExtraBucket(ctx context.Context, newCli *s3.Client, bucket string, opt O
 		return res, fmt.Errorf("head target bucket %q: %w", bucket, err)
 	}
 	var mu sync.Mutex
-	err := cluster.WalkObjects(ctx, newCli, bucket, func(contents []types.Object) error {
+	err := cluster.WalkObjectsWithMaxKeys(ctx, newCli, bucket, opt.ListMaxKeys, func(contents []types.Object) error {
 		for _, obj := range contents {
 			key := awsv2.ToString(obj.Key)
 			if err := record(&mu, &res, opt.IssuesJSONL, Issue{Key: key, Kind: "extra", Detail: "only on target (bucket missing on source)"}); err != nil {

@@ -243,6 +243,11 @@ multipart_concurrency: 4                          # Parallel parts per large obj
 
 # Aggregate source-read bandwidth cap: 0 or omitted = unlimited; supports 20M (decimal) or 20MiB (binary)
 rate_limit: 0
+
+# Listing pagination, HTTP response-header timeout, and per-request S3 attempt budget
+list_max_keys: 100                                # ListObjectsV2 page size (1..1000; 0 or omitted = 100)
+response_header_timeout: "60s"                    # HTTP response-header timeout (0 or omitted = 60s; max 1h)
+max_attempts: 5                                   # Max S3 attempts per request (1..100; 0 or omitted = 5)
 ```
 
 ### Precedence Order
@@ -262,6 +267,9 @@ To guard against accidental typos in automation scripts, `0` behaves differently
 | `workers` | Default (`16`) | **Error** (must be integer `>= 1`) | **Error** (`--workers 0` rejected) |
 | `multipart_concurrency` | Default (`4`) | **Error** (must be integer `>= 1`) | **Error** |
 | `rate_limit` | **Unlimited** | **Unlimited** (overrides YAML cap) | **Unlimited** (`--rate-limit 0`) |
+| `list_max_keys` | Default (`100`) | **Error** (must be `1..1000`) | **Error** |
+| `response_header_timeout` | Default (`60s`) | **Error** (must be `> 0` and `<= 1h`) | **Error** |
+| `max_attempts` | Default (`5`) | **Error** (must be `1..100`) | **Error** |
 | `multipart_threshold` | Default (`50 MiB`) | No env var | No CLI flag |
 | `multipart_part_size` | Default (`16 MiB`) | No env var | No CLI flag |
 | `spool_max_bytes` | Default (`1 GiB`) | No env var | No CLI flag |
@@ -279,6 +287,10 @@ Leave secrets empty in `config.yaml` and inject them via environment variables w
 | `DB_PATH`, `CONFLICT_LOG`, `SPOOL_DIR` | Local state database, conflict log, and spool paths |
 | `WORKERS`, `MULTIPART_CONCURRENCY` | Concurrency integers (`>= 1`, plain digits without units) |
 | `RATE_LIMIT` | Aggregate source-read cap (e.g., `20M`, `50MiB`, `0`) |
+| `LIST_MAX_KEYS` | `ListObjectsV2` page size (`1..1000`, default `100`) |
+| `RESPONSE_HEADER_TIMEOUT` | HTTP response-header timeout (e.g., `60s`, `5m`; max `1h`) |
+| `MAX_ATTEMPTS` (or `AWS_MAX_ATTEMPTS`) | Per-request S3 attempt budget (`1..100`, default `5`) |
+| `AWS_CA_BUNDLE` | Custom PEM Root CA bundle for self-hosted HTTPS S3 endpoints |
 | `SOURCE_FROZEN` | `true` or `false`, equivalent to `source_frozen` |
 
 ---
@@ -343,7 +355,7 @@ While `migration` is not a live replication daemon, large clusters often run a p
 
 ### Concurrency Model & Limits
 
-Peak in-flight HTTP requests toward a single cluster are roughly **`workers × multipart_concurrency`** (hard caps: `workers <= 1024`, `multipart_concurrency <= 64`, and `workers × multipart_concurrency <= 4096`). The transport enforces HTTP/1.1 with connection pooling, a 30-second response-header timeout, and a 90-second blocked read/write timeout (rate-limiter sleep intervals between reads do not trip this timeout).
+Peak in-flight HTTP requests toward a single cluster are roughly **`workers × multipart_concurrency`** (hard caps: `workers <= 1024`, `multipart_concurrency <= 64`, and `workers × multipart_concurrency <= 4096`). The transport enforces HTTP/1.1 with connection pooling, a configurable 60-second default response-header timeout (`response_header_timeout`), a `max(90s, response_header_timeout)` blocked read/write timeout (rate-limiter sleep intervals between reads do not trip this timeout), and 5 default S3 attempts per request (`max_attempts`) with bounded `ListObjectsV2` pages (`list_max_keys`, default `100`).
 
 | Workload / Symptom | Recommended Tuning |
 | :--- | :--- |
@@ -450,5 +462,6 @@ stateDiagram-v2
 | `multipart_part_size must be >= 5242880 (5 MiB)` | S3 rejects non-final parts smaller than 5 MiB. Use the default `16777216` (16 MiB) or higher. |
 | Object fails on `spool_max_bytes` budget | A single unsplit object or part exceeds `spool_max_bytes` (default 1 GiB). Increase `spool_max_bytes` or reduce `multipart_part_size` / `multipart_threshold`. |
 | Raising `--workers` does not speed up `scan` | Expected: `ListObjectsV2` pagination is inherently sequential. `--workers` accelerates copying and `diff`. |
+| `ListObjectsV2 ... net/http: timeout awaiting response headers` | Deep listing over slow HDDs, millions of small keys/delete markers, or a proxy exceeded `response_header_timeout`. Lower `--list-max-keys` (e.g., `20`–`50`), raise `--response-header-timeout` (e.g., `5m`), raise `--max-attempts` (e.g., `10`), and connect directly to a healthy source storage node. |
 | High bandwidth during `diff` despite `--rate-limit` | Expected: `rate_limit` throttles only source reads in `run` / `migrate`; `diff` reads both full bodies at full speed. Schedule `diff` during off-peak hours. |
 | `create diff JSONL: ... file exists` | `--issues-jsonl` refuses to overwrite existing audit files. Specify a new output path. |

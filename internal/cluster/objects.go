@@ -10,10 +10,35 @@ import (
 	"github.com/aws/aws-sdk-go-v2/service/s3/types"
 )
 
-// WalkObjects passes one decoded listing page at a time to visit. Request URL
-// encoding so even keys containing characters forbidden in XML can be listed.
+const (
+	// DefaultListMaxKeys is the default S3 ListObjectsV2 page size. Keeping pages
+	// at 100 keys prevents slow HDD metadata scans or oversized default pages
+	// (such as 10,000 keys) from stalling HTTP response headers.
+	DefaultListMaxKeys = 100
+	maxListMaxKeys     = 1000
+)
+
+// WalkObjects passes one decoded listing page at a time to visit using the
+// default 100-key page size. Request URL encoding so even keys containing
+// characters forbidden in XML can be listed.
 func WalkObjects(ctx context.Context, cli *s3.Client, bucket string, visit func([]types.Object) error) error {
-	input := &s3.ListObjectsV2Input{Bucket: aws.String(bucket), EncodingType: types.EncodingTypeUrl}
+	return WalkObjectsWithMaxKeys(ctx, cli, bucket, DefaultListMaxKeys, visit)
+}
+
+// WalkObjectsWithMaxKeys is WalkObjects with an explicit ListObjectsV2 MaxKeys
+// cap (1..1000; values <= 0 use DefaultListMaxKeys).
+func WalkObjectsWithMaxKeys(ctx context.Context, cli *s3.Client, bucket string, maxKeys int, visit func([]types.Object) error) error {
+	if maxKeys <= 0 {
+		maxKeys = DefaultListMaxKeys
+	}
+	if maxKeys > maxListMaxKeys {
+		maxKeys = maxListMaxKeys
+	}
+	input := &s3.ListObjectsV2Input{
+		Bucket:       aws.String(bucket),
+		EncodingType: types.EncodingTypeUrl,
+		MaxKeys:      aws.Int32(int32(maxKeys)),
+	}
 	seenTokens := make(map[string]struct{})
 	for {
 		if err := ctx.Err(); err != nil {

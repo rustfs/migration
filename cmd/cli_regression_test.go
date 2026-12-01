@@ -304,3 +304,139 @@ func TestDiffCLIExportsIssuesJSONLWithoutOverwriting(t *testing.T) {
 		t.Fatalf("report overwritten: %v", err)
 	}
 }
+
+func TestCLIScanRunAndDiffPaginateAndRecoverFromSlowListing(t *testing.T) {
+	lm := time.Date(2026, 12, 1, 2, 45, 0, 0, time.UTC)
+	oldBackend := fakes3.New(t)
+	defer oldBackend.Close()
+	for _, bkt := range []string{"dossier", "thunisoft", "writ"} {
+		for i := 0; i < 5; i++ {
+			key := "11/方案/" + bkt + "-" + string(rune('a'+i)) + ".docx"
+			oldBackend.Put(bkt, key, []byte(bkt+"-"+key), lm, fakes3.Metadata{ContentType: "application/vnd.openxmlformats-officedocument.wordprocessingml.document"})
+		}
+	}
+
+	var listCalls atomic.Int32
+	var stallWritPage2 atomic.Int32
+	var badMaxKeys atomic.Bool
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
+			listCalls.Add(1)
+			if r.URL.Query().Get("max-keys") != "2" {
+				badMaxKeys.Store(true)
+			}
+			// On bucket "writ" continuation page, stall the first 2 attempts past
+			// the 100ms response-header timeout, then succeed on attempt 3.
+			if strings.HasPrefix(r.URL.Path, "/writ") && r.URL.Query().Get("continuation-token") != "" {
+				if stallWritPage2.Add(1) <= 2 {
+					select {
+					case <-time.After(300 * time.Millisecond):
+					case <-r.Context().Done():
+						return
+					}
+				}
+			}
+		}
+		oldBackend.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer oldSrv.Close()
+
+	newS3 := fakes3.New(t)
+	defer newS3.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	writeClusterConfig(t, cfgPath, oldSrv.URL, newS3.URL, filepath.Join(dir, "migration.db"), filepath.Join(dir, "conflict.log"), dir, `
+workers: 2
+multipart_concurrency: 1
+`)
+
+	out, err := execRoot(t,
+		"run", "-c", cfgPath,
+		"--strict",
+		"--list-max-keys", "2",
+		"--response-header-timeout", "100ms",
+		"--max-attempts", "4",
+	)
+	if err != nil {
+		t.Fatalf("run with paginated listing and transient header timeouts failed: %v\n%s", err, out)
+	}
+	if badMaxKeys.Load() {
+		t.Fatal("expected every ListObjectsV2 request to carry max-keys=2")
+	}
+	if stallWritPage2.Load() < 3 {
+		t.Fatalf("expected writ continuation page to retry after header timeout, attempts=%d", stallWritPage2.Load())
+	}
+	// 3 buckets * 3 pages (2+2+1) + 2 retried stalls = at least 11 list calls.
+	if listCalls.Load() < 11 {
+		t.Fatalf("expected paginated list calls >= 11, got %d", listCalls.Load())
+	}
+
+	diffOut, err := execRootStdout(t,
+		"diff", "-c", cfgPath,
+		"--strict",
+		"--list-max-keys", "2",
+	)
+	if err != nil {
+		t.Fatalf("diff --strict failed: %v\n%s", err, diffOut)
+	}
+	if got := strings.Count(diffOut, "ok=5"); got != 3 {
+		t.Fatalf("expected all 3 buckets to verify ok=5, got %d:\n%s", got, diffOut)
+	}
+}
+
+func TestCLIDefaultListPageSizeIs100WithoutFlags(t *testing.T) {
+	lm := time.Date(2026, 12, 1, 3, 0, 0, 0, time.UTC)
+	oldBackend := fakes3.New(t)
+	defer oldBackend.Close()
+	for i := 0; i < 250; i++ {
+		key := "writ/item-" + string([]byte{
+			byte('0' + (i/100)%10),
+			byte('0' + (i/10)%10),
+			byte('0' + i%10),
+		}) + ".docx"
+		oldBackend.Put("writ", key, []byte(key), lm, fakes3.Metadata{ContentType: "application/octet-stream"})
+	}
+
+	var listPages atomic.Int32
+	var badMaxKeys atomic.Bool
+	oldSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == http.MethodGet && r.URL.Query().Get("list-type") == "2" {
+			listPages.Add(1)
+			if r.URL.Query().Get("max-keys") != "100" {
+				badMaxKeys.Store(true)
+			}
+		}
+		oldBackend.Config.Handler.ServeHTTP(w, r)
+	}))
+	defer oldSrv.Close()
+
+	newS3 := fakes3.New(t)
+	defer newS3.Close()
+
+	dir := t.TempDir()
+	cfgPath := filepath.Join(dir, "config.yaml")
+	writeClusterConfig(t, cfgPath, oldSrv.URL, newS3.URL, filepath.Join(dir, "migration.db"), filepath.Join(dir, "conflict.log"), dir, `
+bucket: writ
+workers: 8
+`)
+
+	if out, err := execRoot(t, "run", "-c", cfgPath, "--strict"); err != nil {
+		t.Fatalf("default run failed: %v\n%s", err, out)
+	}
+	if badMaxKeys.Load() {
+		t.Fatal("default scan/run did not send max-keys=100 on every ListObjectsV2 request")
+	}
+	if got := listPages.Load(); got != 3 {
+		t.Fatalf("expected 3 pages (100+100+50) for 250 objects during scan, got %d", got)
+	}
+
+	listPages.Store(0)
+	diffOut, err := execRootStdout(t, "diff", "-c", cfgPath, "--strict")
+	if err != nil {
+		t.Fatalf("default diff failed: %v\n%s", err, diffOut)
+	}
+	if badMaxKeys.Load() || listPages.Load() != 3 || !strings.Contains(diffOut, "ok=250") {
+		t.Fatalf("default diff unexpected state: badMaxKeys=%v pages=%d\n%s", badMaxKeys.Load(), listPages.Load(), diffOut)
+	}
+}

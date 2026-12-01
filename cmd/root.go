@@ -46,6 +46,9 @@ func NewRoot() *cobra.Command {
 	root.PersistentFlags().Int("workers", 0, "concurrent objects for run/migrate/diff, overrides YAML (must be >= 1) / 对象并发数，覆盖配置，须 >= 1")
 	root.PersistentFlags().Int("multipart-concurrency", 0, "parallel parts per large object, overrides YAML (must be >= 1) / 单个大对象的分片并发，覆盖配置，须 >= 1")
 	root.PersistentFlags().String("rate-limit", "", "aggregate source-read cap for run/migrate, e.g. 20M or 20MiB; 0 = unlimited / 所有 worker 从源读取的合计上限，例如 20M 或 20MiB；0 表示不限速")
+	root.PersistentFlags().Int("list-max-keys", 0, "ListObjectsV2 page size for scan/run/diff (1..1000, default 100) / 列举每页最大对象数（1..1000，默认 100）")
+	root.PersistentFlags().String("response-header-timeout", "", "HTTP response-header timeout (e.g. 60s, 5m; default 60s) / 等待 HTTP 响应头超时（如 60s、5m，默认 60s）")
+	root.PersistentFlags().Int("max-attempts", 0, "max S3 attempts per request (1..100, default 5) / 每次 S3 请求最大尝试次数（1..100，默认 5）")
 	root.PersistentFlags().Bool("source-frozen", false, "confirm source writes and deletes are externally frozen for run/migrate / 确认来源的写入和删除已在外部冻结")
 	root.CompletionOptions.DisableDefaultCmd = true
 
@@ -96,15 +99,24 @@ func loadConfig(cmd *cobra.Command) (*config.Config, error) {
 	workersFlag, _ := flags.GetInt("workers")
 	multipartConcFlag, _ := flags.GetInt("multipart-concurrency")
 	rateLimitFlag, _ := flags.GetString("rate-limit")
+	listMaxKeysFlag, _ := flags.GetInt("list-max-keys")
+	headerTimeoutFlag, _ := flags.GetString("response-header-timeout")
+	maxAttemptsFlag, _ := flags.GetInt("max-attempts")
 	workersSet := flags.Changed("workers")
 	multipartSet := flags.Changed("multipart-concurrency")
 	rateLimitSet := flags.Changed("rate-limit")
+	listMaxKeysSet := flags.Changed("list-max-keys")
+	headerTimeoutSet := flags.Changed("response-header-timeout")
+	maxAttemptsSet := flags.Changed("max-attempts")
 	sourceFrozenSet := flags.Changed("source-frozen")
 	cfg, err := config.LoadForCLI(cfgPath, config.CLIReadOptions{
-		SkipWorkersEnv:              workersSet,
-		SkipMultipartConcurrencyEnv: multipartSet,
-		SkipRateLimitEnv:            rateLimitSet,
-		SkipSourceFrozenEnv:         sourceFrozenSet,
+		SkipWorkersEnv:               workersSet,
+		SkipMultipartConcurrencyEnv:  multipartSet,
+		SkipRateLimitEnv:             rateLimitSet,
+		SkipSourceFrozenEnv:          sourceFrozenSet,
+		SkipListMaxKeysEnv:           listMaxKeysSet,
+		SkipResponseHeaderTimeoutEnv: headerTimeoutSet,
+		SkipMaxAttemptsEnv:           maxAttemptsSet,
 	})
 	if err != nil {
 		return nil, err
@@ -127,10 +139,25 @@ func loadConfig(cmd *cobra.Command) (*config.Config, error) {
 	if err := cfg.ApplyRateLimitOverride(rateLimitFlag, rateLimitSet); err != nil {
 		return nil, err
 	}
+	if err := cfg.ApplyTransportOverrides(
+		listMaxKeysFlag, listMaxKeysSet,
+		headerTimeoutFlag, headerTimeoutSet,
+		maxAttemptsFlag, maxAttemptsSet,
+	); err != nil {
+		return nil, err
+	}
 	if sourceFrozenSet {
 		cfg.SourceFrozen, _ = flags.GetBool("source-frozen")
 	}
 	return cfg, nil
+}
+
+func clientOptions(cfg *config.Config, idlePerHost int) s3client.ClientOptions {
+	return s3client.ClientOptions{
+		IdlePerHost:           idlePerHost,
+		ResponseHeaderTimeout: cfg.ResponseHeaderTimeout.Duration(),
+		MaxAttempts:           cfg.MaxAttempts,
+	}
 }
 
 func listCmd() *cobra.Command {
@@ -149,7 +176,7 @@ func listCmd() *cobra.Command {
 			}
 			ctx, cancel := signalCtx(cmd.Context())
 			defer cancel()
-			oldCli, err := s3client.NewWithPool(ctx, cfg.Old, cfg.MaxInFlight())
+			oldCli, err := s3client.NewWithOptions(ctx, cfg.Old, clientOptions(cfg, cfg.MaxInFlight()))
 			if err != nil {
 				return err
 			}
@@ -211,7 +238,7 @@ func scanCmd() *cobra.Command {
 			}
 			ctx, cancel := signalCtx(cmd.Context())
 			defer cancel()
-			oldCli, err := s3client.NewWithPool(ctx, cfg.Old, cfg.MaxInFlight())
+			oldCli, err := s3client.NewWithOptions(ctx, cfg.Old, clientOptions(cfg, cfg.MaxInFlight()))
 			if err != nil {
 				return err
 			}
@@ -294,11 +321,11 @@ func runDiffBuckets(cmd *cobra.Command, diffExtra, strict bool, jsonlPath string
 	ctx, cancel := signalCtx(cmd.Context())
 	defer cancel()
 	pool := cfg.MaxInFlight()
-	oldCli, err := s3client.NewWithPool(ctx, cfg.Old, pool)
+	oldCli, err := s3client.NewWithOptions(ctx, cfg.Old, clientOptions(cfg, pool))
 	if err != nil {
 		return err
 	}
-	newCli, err := s3client.NewWithPool(ctx, cfg.New, pool)
+	newCli, err := s3client.NewWithOptions(ctx, cfg.New, clientOptions(cfg, pool))
 	if err != nil {
 		return err
 	}
@@ -337,6 +364,7 @@ func runDiffBuckets(cmd *cobra.Command, diffExtra, strict bool, jsonlPath string
 		}
 		res, err := differ.Run(ctx, oldCli, newCli, name, differ.Options{
 			Workers:     cfg.Workers,
+			ListMaxKeys: cfg.ListMaxKeys,
 			ReportExtra: reportExtra,
 			TempDir:     cfg.SpoolDir,
 			Writer:      os.Stdout,
@@ -360,6 +388,7 @@ func runDiffBuckets(cmd *cobra.Command, diffExtra, strict bool, jsonlPath string
 		}
 		res, err := differ.RunExtraBucket(ctx, newCli, name, differ.Options{
 			Workers:     cfg.Workers,
+			ListMaxKeys: cfg.ListMaxKeys,
 			ReportExtra: true,
 			TempDir:     cfg.SpoolDir,
 			Writer:      os.Stdout,
@@ -461,13 +490,13 @@ func forEachBucket(cmd *cobra.Command, needTarget bool, fn func(ctx context.Cont
 	ctx, cancel := signalCtx(cmd.Context())
 	defer cancel()
 	pool := cfg.MaxInFlight()
-	oldCli, err := s3client.NewWithPool(ctx, cfg.Old, pool)
+	oldCli, err := s3client.NewWithOptions(ctx, cfg.Old, clientOptions(cfg, pool))
 	if err != nil {
 		return err
 	}
 	var newCli *s3.Client
 	if needTarget {
-		newCli, err = s3client.NewWithPool(ctx, cfg.New, pool)
+		newCli, err = s3client.NewWithOptions(ctx, cfg.New, clientOptions(cfg, pool))
 		if err != nil {
 			return err
 		}
@@ -523,8 +552,8 @@ func scanOne(ctx context.Context, cfg *config.Config, oldCli *s3.Client, bucket 
 	if err := st.BindMigration(cfg.Old.Endpoint, cfg.New.Endpoint); err != nil {
 		return err
 	}
-	log.Printf("scan: bucket=%s db=%s (single-threaded list; --workers applies to copy and diff)", bucket, cfg.DBPathFor(bucket))
-	_, err = scanner.Run(ctx, oldCli, bucket, st)
+	log.Printf("scan: bucket=%s db=%s list_max_keys=%d (single-threaded list; --workers applies to copy and diff)", bucket, cfg.DBPathFor(bucket), cfg.ListMaxKeys)
+	_, err = scanner.RunWithOptions(ctx, oldCli, bucket, st, scanner.Options{ListMaxKeys: cfg.ListMaxKeys})
 	return err
 }
 

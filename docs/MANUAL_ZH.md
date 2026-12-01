@@ -242,6 +242,11 @@ multipart_concurrency: 4                          # 单个大对象内部并发�
 
 # 源端读取合计带宽上限：0 或省略表示不限速；支持 20M（十进制）或 20MiB（1024 进制）
 rate_limit: 0
+
+# 列举分页、等待 HTTP 响应头超时与单次请求重试上限
+list_max_keys: 100                                # ListObjectsV2 每页最大条数（1~1000，0 或省略取默认 100）
+response_header_timeout: "60s"                    # 等待 HTTP 响应头超时（0 或省略取默认 60s，上限 1h）
+max_attempts: 5                                   # 单次 S3 请求最大尝试次数（1~100，0 或省略取默认 5）
 ```
 
 ### 2. 参数覆盖优先级
@@ -261,6 +266,9 @@ rate_limit: 0
 | `workers` | 取默认值 `16` | **启动报错**（须为 `>= 1` 的纯整数） | **启动报错**（`--workers 0` 非法） |
 | `multipart_concurrency` | 取默认值 `4` | **启动报错**（须为 `>= 1` 的纯整数） | **启动报错** |
 | `rate_limit` | **不限速** | **不限速**（可覆盖 YAML 中的限速） | **不限速**（`--rate-limit 0`） |
+| `list_max_keys` | 取默认值 `100` | **启动报错**（须在 `1~1000` 之间） | **启动报错** |
+| `response_header_timeout` | 取默认值 `60s` | **启动报错**（须 `> 0` 且 `<= 1h`） | **启动报错** |
+| `max_attempts` | 取默认值 `5` | **启动报错**（须在 `1~100` 之间） | **启动报错** |
 | `multipart_threshold` | 取默认值 `50 MiB` | 无对应环境变量 | 无对应命令行参数 |
 | `multipart_part_size` | 取默认值 `16 MiB` | 无对应环境变量 | 无对应命令行参数 |
 | `spool_max_bytes` | 取默认值 `1 GiB` | 无对应环境变量 | 无对应命令行参数 |
@@ -278,6 +286,10 @@ rate_limit: 0
 | `DB_PATH` / `CONFLICT_LOG` / `SPOOL_DIR` | 覆盖本地数据库、冲突日志与临时落盘目录 |
 | `WORKERS` / `MULTIPART_CONCURRENCY` | 覆盖并发数（仅接受 `>= 1` 的纯整数，不可带单位） |
 | `RATE_LIMIT` | 覆盖源端读取带宽上限（如 `20M`、`50MiB`、`0`） |
+| `LIST_MAX_KEYS` | 覆盖 `ListObjectsV2` 每页条数上限（`1~1000`，默认 `100`） |
+| `RESPONSE_HEADER_TIMEOUT` | 覆盖等待 HTTP 响应头超时（如 `60s`、`5m`，上限 `1h`） |
+| `MAX_ATTEMPTS`（或 `AWS_MAX_ATTEMPTS`） | 覆盖单次 S3 请求最大尝试次数（`1~100`，默认 `5`） |
+| `AWS_CA_BUNDLE` | 自建 HTTPS S3 集群的自定义 PEM 根证书路径 |
 | `SOURCE_FROZEN` | 填写 `true` 或 `false`，等同于 `source_frozen` |
 
 ---
@@ -349,7 +361,7 @@ migration diff -c config.yaml --strict --issues-jsonl ./audit/diff-report.jsonl
 
 ### 1. 并发模型与调优参考
 
-打向单个存储集群的峰值并发 HTTP 请求数约为 **`workers × multipart_concurrency`**（系统内置安全上限：`workers <= 1024`，`multipart_concurrency <= 64`，且乘积 `<= 4096`）。HTTP 客户端底层采用 HTTP/1.1 连接池（响应头超时 30 秒，单次读写阻塞超时 90 秒；限速等待期间不计入阻塞超时）。
+打向单个存储集群的峰值并发 HTTP 请求数约为 **`workers × multipart_concurrency`**（系统内置安全上限：`workers <= 1024`，`multipart_concurrency <= 64`，且乘积 `<= 4096`）。HTTP 客户端底层采用 HTTP/1.1 连接池，默认等待响应头超时为 60 秒（`response_header_timeout`），单次读写阻塞超时为 `max(90s, response_header_timeout)`（限速等待期间不计入阻塞超时），单次请求默认最多尝试 5 次（`max_attempts`），且 `ListObjectsV2` 显式限制每页条数（`list_max_keys`，默认 `100`）。
 
 | 业务对象分布 / 现场表现 | 调参建议 |
 | :--- | :--- |
@@ -458,5 +470,6 @@ stateDiagram-v2
 | `multipart_part_size must be >= 5242880 (5 MiB)` | S3 协议要求除最后一片外每片不得小于 `5 MiB`（`5242880` 字节）。请改为默认值 `16777216`（16 MiB）或以上。 |
 | 报错提示超过 `spool_max_bytes` 预算 | 单个未分片对象或单个分片大于 `spool_max_bytes`（默认 1 GiB）。请调大 `spool_max_bytes`，或减小 `multipart_part_size` / `multipart_threshold`。 |
 | 调大 `--workers` 后 `scan` 阶段依然没有变快 | 正常现象。S3 `ListObjectsV2` 分页列举必须串行等待上一页返回的 `ContinuationToken`，`--workers` 从复制与 `diff` 阶段开始生效。 |
+| `ListObjectsV2 ... net/http: timeout awaiting response headers` | 源端在机械盘海量小文件/深层目录或反代下，单页列举耗时超过了等待响应头超时。可进一步调小分页（如 `--list-max-keys 20` 或 `50`）、调大 `--response-header-timeout 5m` 与 `--max-attempts 10`，并尽量将 `old.endpoint` 直连健康的源存储节点。 |
 | 设置了 `--rate-limit` 但执行 `diff` 时带宽跑满 | 正常现象。`rate_limit` 只限制 `run` / `migrate` 对源端正文的读取；`diff` 会并发全速读取双端完整正文校验 SHA-256，请安排在低峰窗口执行。 |
 | `create diff JSONL: ... file exists` | `--issues-jsonl` 为避免覆盖已有审计证据，要求目标文件必须不存在。请更换一个新的 `.jsonl` 文件路径。 |

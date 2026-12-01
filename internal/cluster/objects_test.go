@@ -31,6 +31,9 @@ func TestWalkObjectsDecodesKeysOnceAndPreservesOpaqueTokens(t *testing.T) {
 		if query.Get("encoding-type") != "url" {
 			t.Error("missing URL encoding request")
 		}
+		if query.Get("max-keys") != "100" {
+			t.Errorf("expected explicit max-keys=100, got %q", query.Get("max-keys"))
+		}
 		page := ""
 		switch query.Get("continuation-token") {
 		case "":
@@ -93,5 +96,32 @@ func TestWalkObjectsRejectsAlternatingTokens(t *testing.T) {
 	err := WalkObjects(context.Background(), clientFor(t, server.URL), "photos", func([]types.Object) error { return nil })
 	if err == nil || !strings.Contains(err.Error(), "continuation token") || requests != 3 {
 		t.Fatalf("requests=%d err=%v", requests, err)
+	}
+}
+
+func TestWalkObjectsWithMaxKeysBoundsEveryPage(t *testing.T) {
+	var seenMaxKeys []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seenMaxKeys = append(seenMaxKeys, r.URL.Query().Get("max-keys"))
+		if r.URL.Query().Get("continuation-token") == "" {
+			fmt.Fprint(w, `<ListBucketResult><Name>photos</Name><IsTruncated>true</IsTruncated><NextContinuationToken>p2</NextContinuationToken><Contents><Key>a</Key><Size>1</Size></Contents></ListBucketResult>`)
+			return
+		}
+		fmt.Fprint(w, `<ListBucketResult><Name>photos</Name><IsTruncated>false</IsTruncated><Contents><Key>b</Key><Size>2</Size></Contents></ListBucketResult>`)
+	}))
+	defer server.Close()
+
+	var keys []string
+	err := WalkObjectsWithMaxKeys(context.Background(), clientFor(t, server.URL), "photos", 250, func(objs []types.Object) error {
+		for _, o := range objs {
+			keys = append(keys, *o.Key)
+		}
+		return nil
+	})
+	if err != nil {
+		t.Fatalf("WalkObjectsWithMaxKeys: %v", err)
+	}
+	if !slices.Equal(seenMaxKeys, []string{"250", "250"}) || !slices.Equal(keys, []string{"a", "b"}) {
+		t.Fatalf("seenMaxKeys=%v keys=%v", seenMaxKeys, keys)
 	}
 }

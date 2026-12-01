@@ -343,7 +343,7 @@ migration diff -c config.yaml --strict --issues-jsonl ./audit/diff-report.jsonl
 
 ### 동시성 모델 및 한도
 
-단일 클러스터로 동시에 전송되는 최대 HTTP 요청 수는 대략 **`workers × multipart_concurrency`** 수준입니다(하드 상한: `workers <= 1024`, `multipart_concurrency <= 64`, `workers × multipart_concurrency <= 4096`). 전송 계층은 커넥션 풀링을 사용하는 HTTP/1.1로 고정되어 있으며, 응답 헤더 타임아웃은 30초, 읽기/쓰기 블로킹 타임아웃은 90초입니다(대역폭 제한기 대기 시간은 블로킹 타임아웃에 포함되지 않습니다).
+단일 클러스터로 동시에 전송되는 최대 HTTP 요청 수는 대략 **`workers × multipart_concurrency`** 수준입니다(하드 상한: `workers <= 1024`, `multipart_concurrency <= 64`, `workers × multipart_concurrency <= 4096`). 전송 계층은 커넥션 풀링을 사용하는 HTTP/1.1로 고정되어 있으며, 응답 헤더 타임아웃은 기본 60초(`response_header_timeout`으로 조정 가능), 읽기/쓰기 블로킹 타임아웃은 `max(90s, response_header_timeout)`(대역폭 제한기 대기 시간은 블로킹 타임아웃에 포함되지 않습니다), 요청당 기본 S3 최대 시도 횟수는 5회(`max_attempts`), `ListObjectsV2` 페이지 크기는 기본 `100`(`list_max_keys`)입니다.
 
 | 워크로드 / 증상 | 권장 튜닝 설정 |
 | :--- | :--- |

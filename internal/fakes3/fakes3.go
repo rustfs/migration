@@ -378,17 +378,48 @@ func (s *Server) listObjects(w http.ResponseWriter, r *http.Request, bucket stri
 	}
 	sort.Strings(keys)
 
+	q := r.URL.Query()
+	maxKeys := 1000
+	if rawMax := q.Get("max-keys"); rawMax != "" {
+		if parsed, err := strconv.Atoi(rawMax); err == nil && parsed >= 0 {
+			maxKeys = parsed
+		}
+	}
+	startIdx := 0
+	if tok := q.Get("continuation-token"); tok != "" {
+		afterKey, err := url.QueryUnescape(strings.TrimPrefix(tok, "tok:"))
+		if err != nil {
+			http.Error(w, "invalid continuation-token", http.StatusBadRequest)
+			return
+		}
+		startIdx = sort.Search(len(keys), func(i int) bool { return keys[i] > afterKey })
+	}
+
+	pageKeys := keys[startIdx:]
+	isTruncated := false
+	nextToken := ""
+	if len(pageKeys) > maxKeys {
+		isTruncated = true
+		pageKeys = pageKeys[:maxKeys]
+		if len(pageKeys) > 0 {
+			nextToken = "tok:" + url.QueryEscape(pageKeys[len(pageKeys)-1])
+		}
+	}
+
 	var b strings.Builder
 	b.WriteString(`<?xml version="1.0" encoding="UTF-8"?>`)
 	b.WriteString(`<ListBucketResult xmlns="http://s3.amazonaws.com/doc/2006-03-01/">`)
-	b.WriteString(`<Name>` + xmlEscape(bucket) + `</Name><Prefix></Prefix><KeyCount>` + strconv.Itoa(len(keys)) + `</KeyCount><MaxKeys>1000</MaxKeys><IsTruncated>false</IsTruncated>`)
-	if r.URL.Query().Get("encoding-type") == "url" {
+	b.WriteString(`<Name>` + xmlEscape(bucket) + `</Name><Prefix></Prefix><KeyCount>` + strconv.Itoa(len(pageKeys)) + `</KeyCount><MaxKeys>` + strconv.Itoa(maxKeys) + `</MaxKeys><IsTruncated>` + strconv.FormatBool(isTruncated) + `</IsTruncated>`)
+	if isTruncated {
+		b.WriteString(`<NextContinuationToken>` + xmlEscape(nextToken) + `</NextContinuationToken>`)
+	}
+	if q.Get("encoding-type") == "url" {
 		b.WriteString(`<EncodingType>url</EncodingType>`)
 	}
-	for _, key := range keys {
+	for _, key := range pageKeys {
 		obj := bkt[key]
 		encodedKey := key
-		if r.URL.Query().Get("encoding-type") == "url" {
+		if q.Get("encoding-type") == "url" {
 			encodedKey = url.PathEscape(key)
 		}
 		b.WriteString(`<Contents><Key>` + xmlEscape(encodedKey) + `</Key>`)

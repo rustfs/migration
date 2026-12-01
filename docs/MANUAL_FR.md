@@ -343,7 +343,7 @@ Bien que `migration` ne soit pas un démon de réplication temps réel, les clus
 
 ### Modèle de concurrence et limites
 
-Le pic de requêtes HTTP simultanées vers un même cluster correspond approximativement à **`workers × multipart_concurrency`** (plafonds stricts : `workers <= 1024`, `multipart_concurrency <= 64` et `workers × multipart_concurrency <= 4096`). La couche transport impose HTTP/1.1 avec réutilisation des connexions, un délai maximal de 30 secondes pour les en-têtes de réponse et un délai maximal de 90 secondes en cas de blocage lecture/écriture (les pauses introduites par le limiteur de débit entre deux lectures ne déclenchent pas ce délai d'expiration).
+Le pic de requêtes HTTP simultanées vers un même cluster correspond approximativement à **`workers × multipart_concurrency`** (plafonds stricts : `workers <= 1024`, `multipart_concurrency <= 64` et `workers × multipart_concurrency <= 4096`). La couche transport impose HTTP/1.1 avec réutilisation des connexions, un délai maximal configurable de 60 secondes par défaut pour les en-têtes de réponse (`response_header_timeout`), un délai maximal `max(90s, response_header_timeout)` en cas de blocage lecture/écriture (les pauses introduites par le limiteur de débit entre deux lectures ne déclenchent pas ce délai d'expiration), 5 tentatives S3 par requête par défaut (`max_attempts`) et des pages `ListObjectsV2` bornées (`list_max_keys`, défaut `100`).
 
 | Profil de charge / Symptôme | Réglage recommandé |
 | :--- | :--- |
